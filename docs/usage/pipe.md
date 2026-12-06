@@ -14,7 +14,7 @@ Each FIFO carries a slice of the file, so tools that take several inputs or run 
 | Token | Expands to |
 | --- | --- |
 | `{}` | FIFO path (single-end) |
-| `{R1}`, `{R2}` | R1/R2 FIFO paths (paired) |
+| `{R1}`, `{R2}`, ... | FIFO path of each segment (paired, or more segments such as an index read) |
 | `{n}` | pipe index, for per-shard outputs |
 
 ```bash
@@ -26,6 +26,9 @@ bqtools pipe reads.cbq -p 4 -x 'gzip -c < {} > shard_{n}.fq.gz'
 
 # paired: -p 8 gives 4 R1/R2 pairs
 bqtools pipe sample.cbq -p 8 -x 'bowtie2 -x ref -1 {R1} -2 {R2} -S shard_{n}.sam'
+
+# three segments (R1, R2, index): -p 6 gives 2 groups
+bqtools pipe sample.cbq -p 6 -x 'mytool --r1 {R1} --r2 {R2} --index {R3} > shard_{n}.out'
 ```
 
 !!! tip

@@ -1,4 +1,3 @@
-use crate::commands::utils::mate;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -9,7 +8,7 @@ use anyhow::Result;
 use binseq::ParallelProcessor;
 use log::trace;
 
-use super::RecordPair;
+use super::Channel;
 use crate::{
     cli::FileFormat,
     commands::{
@@ -24,41 +23,29 @@ pub struct PipeProcessor {
     writer: Arc<Mutex<BufWriter<File>>>,
     local: Vec<u8>,
     format: FileFormat,
-    pair: RecordPair,
+    /// Segment written to the FIFO
+    segment: usize,
     fallback: Vec<u8>,
 }
 impl PipeProcessor {
-    pub fn new(basename: &str, pid: usize, format: FileFormat, pair: RecordPair) -> Result<Self> {
-        let path = name_fifo(basename, pid, pair, format);
+    pub fn new(basename: &str, pid: usize, format: FileFormat, channel: Channel) -> Result<Self> {
+        let path = name_fifo(basename, pid, channel, format);
         let file = File::options().write(true).open(&path)?;
         trace!("Opened writer at FIFO path: {path}");
         Ok(Self {
             writer: Arc::new(Mutex::new(BufWriter::new(file))),
             local: Vec::new(),
             format,
-            pair,
+            segment: channel.unwrap_or(0),
             fallback: Vec::new(),
         })
     }
 }
 impl ParallelProcessor for PipeProcessor {
     fn process_record<R: binseq::BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
-        let (header, seq, qual, len) = match self.pair {
-            RecordPair::Unpaired | RecordPair::R1 => (
-                record.seg_header(0),
-                record.seg_seq(0),
-                record.has_quality().then(|| record.seg_qual(0)),
-                record.seg_len(0),
-            ),
-            RecordPair::R2 => (
-                mate(&record, binseq::BinseqRecord::seg_header),
-                mate(&record, binseq::BinseqRecord::seg_seq),
-                record
-                    .has_quality()
-                    .then(|| mate(&record, binseq::BinseqRecord::seg_qual)),
-                mate(&record, binseq::BinseqRecord::seg_seq).len(),
-            ),
-        };
+        let seg = record.segment(self.segment);
+        let (header, seq, len) = (seg.header(), seg.seq(), seg.len());
+        let qual = record.has_quality().then(|| seg.qual());
         // handle missing quality if record has no quality
         let qual = qual.unwrap_or_else(|| fill_qual(&mut self.fallback, len));
         write_record(

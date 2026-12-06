@@ -26,7 +26,7 @@ bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 -o s
 bqtools encode interleaved.fq -I --segments 3 -o sample.cbq
 ```
 
-`decode`, `grep`, `qc`, `cat`, `sample`, `split`, `revcomp` and `verify` handle any number of segments; `pipe` works on mates and refuses files with more than two.
+Every command handles any number of segments.
 
 The variant comes from [`-m`](../commands/encode.md#encode--mode), else the `-o` extension, else `cbq`.
 

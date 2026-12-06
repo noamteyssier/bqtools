@@ -173,25 +173,6 @@ impl binseq::ParallelProcessor for OwnedRecords {
     }
 }
 
-/// Field `f` (e.g. `R::seg_seq`) of the mate (segment 1), or empty for single-segment records.
-pub fn mate<'a, R: BinseqRecord>(r: &'a R, f: fn(&'a R, usize) -> &'a [u8]) -> &'a [u8] {
-    if r.num_segments() > 1 {
-        f(r, 1)
-    } else {
-        &[]
-    }
-}
-
-/// Bails if records of `reader` have more than two segments: `command` works on mates.
-pub fn ensure_mates(reader: &BinseqReader, command: &str) -> Result<()> {
-    let n = reader.num_segments();
-    anyhow::ensure!(
-        n <= 2,
-        "`{command}` supports records of up to 2 segments (mates); this file has {n}"
-    );
-    Ok(())
-}
-
 /// Calls `f` with the slices `get(0..n)` (e.g. one sequence per segment), held inline
 /// when they fit.
 pub fn with_slices<'a, T>(
