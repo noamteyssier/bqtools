@@ -161,6 +161,9 @@ where
 
 /// Common writer settings for every input type.
 fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
+    if mode == BinseqMode::Vbq {
+        crate::commands::utils::warn_vbq_write();
+    }
     BinseqWriterBuilder::new(mode.into())
         .block_size(config.block_size)
         .compression(config.compress)

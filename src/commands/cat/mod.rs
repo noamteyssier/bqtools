@@ -77,6 +77,9 @@ pub fn run(args: CatCommand) -> Result<()> {
         BinseqMode::Vbq => {
             let out = args.output.as_writer(BinseqMode::Vbq)?;
             let header = same_header(paths, |p| Ok(vbq::MmapReader::new(p)?.header()))?;
+            // VBQ writing is deprecated in binseq 0.12 but `-m vbq` output stays supported
+            super::utils::warn_vbq_write();
+            #[allow(deprecated)]
             let writer = BinseqWriterBuilder::from_vbq_header(header).build(out)?;
             run_cat(args, writer)
         }
