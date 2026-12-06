@@ -1,8 +1,9 @@
 //! Pattern matching shared by grep, `grep -P` and split.
 //!
-//! Patterns come in three sets: primary-only, extended-only and either. They
-//! are numbered consecutively in that order, and [`Engine::hit`] sets the bit
-//! of every pattern found in a record.
+//! Patterns come in three sets: primary-only (segment 0), extended-only
+//! (segment 1) and either (any segment). They are numbered consecutively in that
+//! order, and [`Engine::hit`] sets the bit of every pattern found in a record,
+//! given as one sequence per segment.
 
 use aho_corasick::AhoCorasick;
 use anyhow::Result;
@@ -18,17 +19,16 @@ use crate::commands::utils::corasick_builder;
 /// Half-open `(start, end)` of a hit within the sequence that was searched.
 pub type Span = (usize, usize);
 
-/// Where patterns hit in the primary and extended sequences. May hold
-/// duplicates and overlaps.
+/// Where patterns hit in each segment of a record. May hold duplicates and overlaps.
 #[derive(Clone, Debug, Default)]
-pub struct Spans {
-    pub primary: Vec<Span>,
-    pub secondary: Vec<Span>,
-}
+pub struct Spans(pub Vec<Vec<Span>>);
 impl Spans {
-    pub fn clear(&mut self) {
-        self.primary.clear();
-        self.secondary.clear();
+    /// Empties the spans of every segment and makes room for `n` segments.
+    pub fn reset(&mut self, n: usize) {
+        self.0.iter_mut().for_each(Vec::clear);
+        if self.0.len() < n {
+            self.0.resize_with(n, Vec::new);
+        }
     }
 
     /// Moves every span right by `offset` (e.g. to undo a sliced range).
@@ -36,10 +36,15 @@ impl Spans {
         if offset == 0 {
             return;
         }
-        for (start, end) in self.primary.iter_mut().chain(&mut self.secondary) {
+        for (start, end) in self.0.iter_mut().flatten() {
             *start += offset;
             *end += offset;
         }
+    }
+
+    /// Takes the spans of segment `i` (empty if it has none).
+    pub fn take(&mut self, i: usize) -> Vec<Span> {
+        self.0.get_mut(i).map_or_else(Vec::new, std::mem::take)
     }
 }
 
@@ -213,23 +218,29 @@ impl Engine {
 
     /// Whether any pattern occurs in the record, searched like [`Self::hit`]
     /// but stopping at the first hit.
-    pub fn any(&mut self, primary: &[u8], secondary: &[u8]) -> bool {
+    pub fn any(&mut self, seqs: &[&[u8]]) -> bool {
         let [s1, s2, s] = &mut self.sets;
-        (!primary.is_empty() && (s1.scan_any(primary) || s.scan_any(primary)))
-            || (!secondary.is_empty() && (s2.scan_any(secondary) || s.scan_any(secondary)))
+        seqs.iter().enumerate().any(|(i, seq)| {
+            !seq.is_empty()
+                && (match i {
+                    0 => s1.scan_any(seq),
+                    1 => s2.scan_any(seq),
+                    _ => false,
+                } || s.scan_any(seq))
+        })
     }
 
-    /// Whether every pattern occurs in the record (an either-pattern in either
-    /// sequence), searched like [`Self::hit`] but giving up at the first
+    /// Whether every pattern occurs in the record (an either-pattern in any
+    /// segment), searched like [`Self::hit`] but giving up at the first
     /// missing pattern where the backend allows. `bits` is scratch space from
     /// [`Self::bitset`].
-    pub fn all(&mut self, primary: &[u8], secondary: &[u8], bits: &mut FixedBitSet) -> bool {
+    pub fn all(&mut self, seqs: &[&[u8]], bits: &mut FixedBitSet) -> bool {
         bits.clear();
         let [s1, s2, s] = &mut self.sets;
         let [o1, o2, o] = self.offsets;
-        s1.scan_all(&[primary], o1..o2, bits)
-            && s2.scan_all(&[secondary], o2..o, bits)
-            && s.scan_all(&[primary, secondary], o..self.len, bits)
+        s1.scan_all(seqs.get(..1).unwrap_or_default(), o1..o2, bits)
+            && s2.scan_all(seqs.get(1..2).unwrap_or_default(), o2..o, bits)
+            && s.scan_all(seqs, o..self.len, bits)
     }
 
     /// An empty bitset with one bit per pattern, for [`Self::hit`].
@@ -237,37 +248,32 @@ impl Engine {
         FixedBitSet::with_capacity(self.len)
     }
 
-    /// Sets a bit in `bits` for every pattern found: primary-only patterns are
-    /// searched in `primary`, extended-only in `secondary`, and either-patterns
-    /// in both. Empty sequences are skipped. When `spans` is given, hit
-    /// positions (relative to each sequence) are appended to it.
-    pub fn hit(
-        &mut self,
-        primary: &[u8],
-        secondary: &[u8],
-        bits: &mut FixedBitSet,
-        spans: Option<&mut Spans>,
-    ) {
-        let (mut sp, mut sx) = match spans {
-            Some(s) => (Some(&mut s.primary), Some(&mut s.secondary)),
-            None => (None, None),
-        };
+    /// Sets a bit in `bits` for every pattern found in `seqs` (one sequence per
+    /// segment): primary-only patterns are searched in segment 0, extended-only
+    /// in segment 1, and either-patterns in every segment. Empty sequences are
+    /// skipped. When `spans` is given, hit positions (relative to each
+    /// sequence) are appended to it, per segment.
+    pub fn hit(&mut self, seqs: &[&[u8]], bits: &mut FixedBitSet, mut spans: Option<&mut Spans>) {
+        if let Some(spans) = spans.as_deref_mut() {
+            spans.reset(seqs.len());
+        }
         let [s1, s2, s] = &mut self.sets;
         let [o1, o2, o] = self.offsets;
-        if !primary.is_empty() {
-            s1.scan(primary, o1, bits, sp.as_deref_mut());
-            s.scan(primary, o, bits, sp);
-        }
-        if !secondary.is_empty() {
-            s2.scan(secondary, o2, bits, sx.as_deref_mut());
-            s.scan(secondary, o, bits, sx);
+        for (i, seq) in seqs.iter().enumerate().filter(|(_, seq)| !seq.is_empty()) {
+            let mut sp = spans.as_deref_mut().map(|spans| &mut spans.0[i]);
+            match i {
+                0 => s1.scan(seq, o1, bits, sp.as_deref_mut()),
+                1 => s2.scan(seq, o2, bits, sp.as_deref_mut()),
+                _ => {}
+            }
+            s.scan(seq, o, bits, sp);
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Engine, Spans};
+    use super::{Engine, Span, Spans};
     use crate::commands::grep::{Pattern, PatternCollection, PatternSets};
 
     fn pc(patterns: &[&str]) -> PatternCollection {
@@ -304,16 +310,25 @@ mod tests {
         ]
     }
 
+    /// Spans of the two segments of a test record.
+    struct PairSpans {
+        primary: Vec<Span>,
+        secondary: Vec<Span>,
+    }
+
     /// Indices of the patterns found, and their spans.
-    fn hit(engine: &mut Engine, primary: &str, secondary: &str) -> (Vec<usize>, Spans) {
+    fn hit(engine: &mut Engine, primary: &str, secondary: &str) -> (Vec<usize>, PairSpans) {
         let mut bits = engine.bitset();
         let mut spans = Spans::default();
         engine.hit(
-            primary.as_bytes(),
-            secondary.as_bytes(),
+            &[primary.as_bytes(), secondary.as_bytes()],
             &mut bits,
             Some(&mut spans),
         );
+        let spans = PairSpans {
+            primary: spans.take(0),
+            secondary: spans.take(1),
+        };
         (bits.ones().collect(), spans)
     }
 
@@ -338,15 +353,15 @@ mod tests {
     fn test_any_is_scoped_like_hit() {
         let sets = sets(&["AAAA"], &["CCCC"], &["GGGG"]);
         for (name, mut e) in engines(&sets) {
-            assert!(!e.any(b"", b""), "{name}");
-            assert!(!e.any(b"TTTT", b"TTTT"), "{name}");
+            assert!(!e.any(&[b"", b""]), "{name}");
+            assert!(!e.any(&[b"TTTT", b"TTTT"]), "{name}");
             // a primary-only pattern is not searched in the extended sequence, and vice versa
-            assert!(!e.any(b"TTTT", b"AAAA"), "{name}");
-            assert!(!e.any(b"CCCC", b"TTTT"), "{name}");
-            assert!(e.any(b"AAAA", b""), "{name}");
-            assert!(e.any(b"", b"CCCC"), "{name}");
-            assert!(e.any(b"TTTT", b"GGGG"), "{name}");
-            assert!(e.any(b"GGGG", b""), "{name}");
+            assert!(!e.any(&[b"TTTT", b"AAAA"]), "{name}");
+            assert!(!e.any(&[b"CCCC", b"TTTT"]), "{name}");
+            assert!(e.any(&[b"AAAA", b""]), "{name}");
+            assert!(e.any(&[b"", b"CCCC"]), "{name}");
+            assert!(e.any(&[b"TTTT", b"GGGG"]), "{name}");
+            assert!(e.any(&[b"GGGG", b""]), "{name}");
         }
     }
 
@@ -356,22 +371,22 @@ mod tests {
         let sets = sets(&["AAAA"], &["CCCC"], &["GGGG", "TTTT"]);
         for (name, mut e) in engines(&sets) {
             let mut bits = e.bitset();
-            assert!(e.all(b"AAAAGGGG", b"CCCCTTTT", &mut bits), "{name}");
-            assert!(e.all(b"AAAAGGGGTTTT", b"CCCC", &mut bits), "{name}");
+            assert!(e.all(&[b"AAAAGGGG", b"CCCCTTTT"], &mut bits), "{name}");
+            assert!(e.all(&[b"AAAAGGGGTTTT", b"CCCC"], &mut bits), "{name}");
             assert!(
-                !e.all(b"AAAAGGGG", b"CCCC", &mut bits),
+                !e.all(&[b"AAAAGGGG", b"CCCC"], &mut bits),
                 "{name}: TTTT is missing"
             );
             assert!(
-                !e.all(b"AAAAGGGGTTTT", b"", &mut bits),
+                !e.all(&[b"AAAAGGGGTTTT", b""], &mut bits),
                 "{name}: no extended sequence"
             );
             assert!(
-                !e.all(b"", b"CCCCGGGGTTTT", &mut bits),
+                !e.all(&[b"", b"CCCCGGGGTTTT"], &mut bits),
                 "{name}: AAAA is primary-only"
             );
             assert!(
-                !e.all(b"CCCC", b"AAAA", &mut bits),
+                !e.all(&[b"CCCC", b"AAAA"], &mut bits),
                 "{name}: sets are scoped"
             );
         }
@@ -381,7 +396,7 @@ mod tests {
     fn test_all_of_no_patterns_holds() {
         for (name, mut e) in engines(&sets(&[], &[], &[])) {
             let mut bits = e.bitset();
-            assert!(e.all(b"AAAA", b"", &mut bits), "{name}");
+            assert!(e.all(&[b"AAAA", b""], &mut bits), "{name}");
         }
     }
 
@@ -422,7 +437,7 @@ mod tests {
         let sets = sets(&["AAAA"], &[], &["GGGG"]);
         for (name, mut e) in engines(&sets) {
             let mut bits = e.bitset();
-            e.hit(b"AAAAGGGG", b"", &mut bits, None);
+            e.hit(&[b"AAAAGGGG", b""], &mut bits, None);
             assert_eq!(bits.ones().collect::<Vec<_>>(), [0, 1], "{name}");
         }
     }

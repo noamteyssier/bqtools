@@ -1,9 +1,9 @@
-use crate::commands::utils::mate;
 use crate::{
     cli::{FileFormat, Mate},
     commands::{
         decode::{fill_qual, Batch, SeqRead, SplitWriter},
         grep::{Engine, SimpleRange, Spans},
+        utils::with_slices,
     },
 };
 use binseq::prelude::*;
@@ -50,9 +50,8 @@ pub struct FilterProcessor {
     /// Local write buffers
     batch: Batch,
 
-    /// Quality buffers
-    squal: Vec<u8>,
-    xqual: Vec<u8>,
+    /// Placeholder quality buffer
+    qual: Vec<u8>,
 
     /// Write Options
     format: FileFormat,
@@ -81,8 +80,7 @@ impl FilterProcessor {
     ) -> Self {
         Self {
             batch: Batch::new(&writer),
-            squal: Vec::new(),
-            xqual: Vec::new(),
+            qual: Vec::new(),
             bits: engine.bitset(),
             spans: Spans::default(),
             // hit positions are only drawn for colored, non-inverted, written matches
@@ -103,33 +101,31 @@ impl FilterProcessor {
             global_total: Arc::new(AtomicUsize::new(0)),
         }
     }
-    fn pattern_match(&mut self, sbuf: &[u8], xbuf: &[u8]) -> bool {
-        let (primary, extended) = (self.range.slice(sbuf), self.range.slice(xbuf));
-
+    /// Whether the record (one searched slice per segment, already cut to the
+    /// range) is selected.
+    fn pattern_match(&mut self, seqs: &[&[u8]]) -> bool {
         let found = match (self.and_logic, self.collect_spans) {
             // AND gives up at the first missing pattern; positions are only
             // worth collecting once everything is known to hit
-            (true, _) => self.engine.all(primary, extended, &mut self.bits),
+            (true, _) => self.engine.all(seqs, &mut self.bits),
             // OR without positions only needs to know whether anything hits
-            (false, false) => self.engine.any(primary, extended),
+            (false, false) => self.engine.any(seqs),
             // a separate yes/no pass would scan matching records twice
             (false, true) => {
-                self.collect(primary, extended);
+                self.collect(seqs);
                 !self.bits.is_clear()
             }
         };
         if found && self.and_logic && self.collect_spans {
-            self.collect(primary, extended);
+            self.collect(seqs);
         }
         found != self.invert
     }
 
     /// Finds every pattern and where it hits, for colored output.
-    fn collect(&mut self, primary: &[u8], extended: &[u8]) {
+    fn collect(&mut self, seqs: &[&[u8]]) {
         self.bits.clear();
-        self.spans.clear();
-        self.engine
-            .hit(primary, extended, &mut self.bits, Some(&mut self.spans));
+        self.engine.hit(seqs, &mut self.bits, Some(&mut self.spans));
         self.spans.shift(self.range.offset());
     }
     pub fn pprint_counts(&self) {
@@ -153,51 +149,46 @@ impl ParallelProcessor for FilterProcessor {
     fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
         self.local_total += 1;
 
-        let sbuf = record.seg_seq(0);
-        let xbuf = mate(&record, BinseqRecord::seg_seq);
-        let matched = if self.header {
-            self.pattern_match(
-                record.seg_header(0),
-                mate(&record, BinseqRecord::seg_header),
-            )
-        } else {
-            self.pattern_match(sbuf, xbuf)
-        };
-        if matched {
-            self.local_count += 1;
-            if self.count {
-                // No further processing needed
-                return Ok(());
+        let (range, header) = (self.range, self.header);
+        let get = |i| {
+            if header {
+                record.seg_header(i)
+            } else {
+                range.slice(record.seg_seq(i))
             }
+        };
+        if !with_slices(record.num_segments(), get, |seqs| self.pattern_match(seqs)) {
+            return Ok(());
+        }
+        self.local_count += 1;
+        if self.count {
+            // No further processing needed
+            return Ok(());
+        }
 
-            let squal = if record.has_quality() {
-                record.seg_qual(0)
-            } else {
-                fill_qual(&mut self.squal, sbuf.len())
+        let has_quality = record.has_quality();
+        for seg in record.segments() {
+            let i = seg.index();
+            let selected = match self.mate {
+                None | Some(Mate::Both) => true,
+                Some(Mate::One) => i == 0,
+                Some(Mate::Two) => i == 1,
             };
-
-            let xqual = if (record.num_segments() > 1) && record.has_quality() {
-                mate(&record, BinseqRecord::seg_qual)
+            if !selected {
+                continue;
+            }
+            let qual = if has_quality {
+                seg.qual()
             } else {
-                fill_qual(&mut self.xqual, xbuf.len())
+                fill_qual(&mut self.qual, seg.len())
             };
-
-            self.batch.push_pair(
-                self.mate.unwrap_or(Mate::One),
-                SeqRead {
-                    header: record.seg_header(0),
-                    seq: sbuf,
-                    qual: squal,
-                },
-                SeqRead {
-                    header: mate(&record, BinseqRecord::seg_header),
-                    seq: xbuf,
-                    qual: xqual,
-                },
-                self.collect_spans
-                    .then_some([&mut self.spans.primary, &mut self.spans.secondary]),
-                self.format,
-            )?;
+            let read = SeqRead {
+                header: seg.header(),
+                seq: seg.seq(),
+                qual,
+            };
+            let hits = self.collect_spans.then(|| &mut self.spans.0[i]);
+            self.batch.push(i, read, hits, self.format)?;
         }
 
         Ok(())

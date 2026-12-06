@@ -14,7 +14,10 @@ use binseq::{BinseqRecord, BinseqWriter, BinseqWriterBuilder, ParallelProcessor}
 
 use crate::{
     cli::SplitCommand,
-    commands::{split::splitter::Splitter, utils::copy_record},
+    commands::{
+        split::splitter::Splitter,
+        utils::{copy_record, with_slices},
+    },
     types::BoxedWriter,
 };
 
@@ -144,17 +147,13 @@ impl SplitProcessor {
 }
 impl ParallelProcessor for SplitProcessor {
     fn process_record<R: BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
-        // patterns match the first two segments (the mates); every segment is written
-        let xseq = if record.num_segments() > 1 {
-            record.seg_seq(1)
-        } else {
-            &[]
-        };
-        if let Some(idx) = self
-            .matcher
-            .split_idx(record.seg_seq(0), xseq)
-            .or(self.undetermined_idx)
-        {
+        let matcher = &mut self.matcher;
+        let idx = with_slices(
+            record.num_segments(),
+            |i| record.seg_seq(i),
+            |seqs| matcher.split_idx(seqs),
+        );
+        if let Some(idx) = idx.or(self.undetermined_idx) {
             copy_record(&record, |rec| self.t_writer[idx].push(rec))?;
             self.t_counts[idx] += 1;
         }

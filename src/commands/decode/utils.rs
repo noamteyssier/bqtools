@@ -2,7 +2,7 @@ use std::io::Write;
 
 use anyhow::Result;
 
-use crate::cli::{FileFormat, Mate};
+use crate::cli::FileFormat;
 use crate::types::BoxedWriter;
 
 /// Placeholder quality (`?`, Phred 30) of length `len`, growing `buf` as needed.
@@ -129,9 +129,6 @@ pub fn write_record<W: Write>(
     writer.write_all(b"\n")
 }
 
-/// Where the hits of each mate are, to color them.
-pub type PairHits<'a> = Option<[&'a mut Vec<Interval>; 2]>;
-
 /// A thread-local buffer of records waiting to be written by a [`SplitWriter`].
 #[derive(Clone, Default)]
 pub struct Batch {
@@ -166,31 +163,5 @@ impl Batch {
             None => &mut self.mixed,
         };
         write_record(buf, read, hits, format)
-    }
-
-    /// Appends the mate(s) selected by `mate`, coloring `hits` if given.
-    pub fn push_pair(
-        &mut self,
-        mate: Mate,
-        r1: SeqRead,
-        r2: SeqRead,
-        hits: PairHits,
-        format: FileFormat,
-    ) -> Result<()> {
-        let [h1, h2] = match hits {
-            Some([a, b]) => [Some(a), Some(b)],
-            None => [None, None],
-        };
-        match mate {
-            Mate::Both => {
-                self.push(0, r1, h1, format)?;
-                if !r2.seq.is_empty() {
-                    self.push(1, r2, h2, format)?;
-                }
-            }
-            Mate::One => self.push(0, r1, h1, format)?,
-            Mate::Two => self.push(1, r2, h2, format)?,
-        }
-        Ok(())
     }
 }

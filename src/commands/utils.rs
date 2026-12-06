@@ -192,6 +192,23 @@ pub fn ensure_mates(reader: &BinseqReader, command: &str) -> Result<()> {
     Ok(())
 }
 
+/// Calls `f` with the slices `get(0..n)` (e.g. one sequence per segment), held inline
+/// when they fit.
+pub fn with_slices<'a, T>(
+    n: usize,
+    get: impl Fn(usize) -> &'a [u8],
+    f: impl FnOnce(&[&'a [u8]]) -> T,
+) -> T {
+    if n <= MAX_INLINE_SEGMENTS {
+        let slices: [&[u8]; MAX_INLINE_SEGMENTS] =
+            std::array::from_fn(|i| if i < n { get(i) } else { &[] });
+        f(&slices[..n])
+    } else {
+        let slices: Vec<_> = (0..n).map(get).collect();
+        f(&slices)
+    }
+}
+
 /// Calls `f` with a record of the `n` segments `seg(0..n)`, held inline when they fit.
 pub fn with_segments<'a, T>(
     n: usize,

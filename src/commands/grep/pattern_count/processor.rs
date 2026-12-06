@@ -1,4 +1,4 @@
-use crate::commands::utils::mate;
+use crate::commands::utils::with_slices;
 use std::{
     io::stdout,
     sync::{
@@ -81,20 +81,18 @@ impl PatternCountProcessor {
 }
 impl ParallelProcessor for PatternCountProcessor {
     fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
-        let (primary, extended) = if self.header {
-            (
-                record.seg_header(0),
-                mate(&record, BinseqRecord::seg_header),
-            )
-        } else {
-            (
-                self.range.slice(record.seg_seq(0)),
-                self.range.slice(mate(&record, BinseqRecord::seg_seq)),
-            )
+        let (range, header) = (self.range, self.header);
+        let get = |i| {
+            if header {
+                record.seg_header(i)
+            } else {
+                range.slice(record.seg_seq(i))
+            }
         };
-
-        self.counter
-            .count_patterns(primary, extended, &mut self.local_pattern_count);
+        let counts = &mut self.local_pattern_count;
+        with_slices(record.num_segments(), get, |seqs| {
+            self.counter.count_patterns(seqs, counts);
+        });
         self.local_total += 1;
         Ok(())
     }

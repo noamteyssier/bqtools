@@ -469,7 +469,7 @@ mod tests {
     }
 
     /// `--segments 3` writes 3-segment CBQ records that decode back to the inputs and
-    /// survive cat/revcomp; mate-only commands refuse them.
+    /// survive cat/revcomp; mate-only commands (qc) refuse them.
     #[test]
     fn test_three_segment_roundtrip() -> Result<()> {
         let inputs: Vec<_> = (0..3)
@@ -525,8 +525,8 @@ mod tests {
         ])?)?;
         assert_eq!(binseq::BinseqReader::new(&rc)?.num_segments(), 3);
 
-        let grep = crate::cli::GrepCommand::try_parse_from(["grep", cbq_s, "ACGT"])?;
-        let err = crate::commands::grep::run(&grep).unwrap_err();
+        let qc = crate::cli::QcCommand::try_parse_from(["qc", cbq_s, "-o", prefix])?;
+        let err = crate::commands::qc::run(&qc).unwrap_err();
         assert!(err.to_string().contains("up to 2 segments"), "{err}");
         Ok(())
     }

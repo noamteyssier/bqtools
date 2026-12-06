@@ -26,17 +26,12 @@ impl PatternCounter {
         }
     }
 
-    /// Increments the count of every pattern found in the primary or secondary
-    /// sequence (every pattern not found, when inverted). A pattern counts once
-    /// per record however often it occurs.
-    pub fn count_patterns(
-        &mut self,
-        primary: &[u8],
-        secondary: &[u8],
-        pattern_count: &mut [usize],
-    ) {
+    /// Increments the count of every pattern found in the record, given as one
+    /// sequence per segment (every pattern not found, when inverted). A pattern
+    /// counts once per record however often it occurs.
+    pub fn count_patterns(&mut self, seqs: &[&[u8]], pattern_count: &mut [usize]) {
         self.bits.clear();
-        self.engine.hit(primary, secondary, &mut self.bits, None);
+        self.engine.hit(seqs, &mut self.bits, None);
         if self.invert {
             self.bits.zeroes().for_each(|idx| pattern_count[idx] += 1);
         } else {
@@ -132,7 +127,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCTTTT";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in primary");
     }
@@ -148,7 +143,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCGGGG";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "First pattern found");
         assert_eq!(counts[1], 1, "Second pattern found");
@@ -163,7 +158,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGTTTTCCCC";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in secondary");
     }
@@ -176,21 +171,21 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCTTTT";
         let secondary1 = b"GGGGAAAATTTT";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1);
 
         // Test match in secondary
         let primary2 = b"GGGGAAAATTTT";
         let secondary2 = b"GGGGCCCCTTTT";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 1);
 
         // Test match in both (should still count as 1)
         let primary3 = b"GGGGCCCCTTTT";
         let secondary3 = b"GGGGCCCCTTTT";
         let mut counts3 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary3, secondary3, &mut counts3);
+        counter.count_patterns(&[primary3, secondary3], &mut counts3);
         assert_eq!(counts3[0], 1);
     }
 
@@ -202,7 +197,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCTTTT";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 0, "Pattern should not be found");
     }
@@ -215,14 +210,14 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCTTTT";
         let secondary1 = b"GGGGCCCCTTTT";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1, "Should count when pattern not found");
 
         // Sequence with pattern (should not count when inverted)
         let primary2 = b"GGGGAAAATTTT";
         let secondary2 = b"GGGGCCCCTTTT";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 0, "Should not count when pattern found");
     }
 
@@ -237,7 +232,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGTTTTCCCC";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Primary pattern found");
         assert_eq!(counts[1], 1, "Secondary pattern found");
@@ -270,7 +265,7 @@ mod pattern_count_tests {
         ];
 
         for (primary, secondary) in records {
-            counter.count_patterns(primary, secondary, &mut counts);
+            counter.count_patterns(&[primary, secondary], &mut counts);
         }
 
         assert_eq!(
@@ -287,7 +282,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 0, "Should not count in empty secondary");
     }
@@ -304,7 +299,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCTTTT";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in primary");
     }
@@ -329,7 +324,7 @@ mod pattern_count_tests {
         let primary = b"NNNNNNNNNNNNNNNNNN";
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(
             counts[0], 0,
@@ -354,7 +349,7 @@ mod pattern_count_tests {
         let primary = b"NNNNNNNNNNNNNNNNNN";
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(
             counts[0], 1,
@@ -381,7 +376,7 @@ mod pattern_count_tests {
         // should reject any match containing an N.
         let primary_with_n = b"GGGGAAAAAAANTTTT";
         let mut counts = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary_with_n, b"", &mut counts);
+        counter.count_patterns(&[primary_with_n, b""], &mut counts);
         assert_eq!(
             counts[0], 0,
             "max_n_frac=0.0 should reject a match containing any N"
@@ -390,7 +385,7 @@ mod pattern_count_tests {
         // A match with no N's at all should still be counted.
         let primary_no_n = b"GGGGAAAAAAAATTTT";
         let mut counts_clean = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary_no_n, b"", &mut counts_clean);
+        counter.count_patterns(&[primary_no_n, b""], &mut counts_clean);
         assert_eq!(counts_clean[0], 1);
     }
 
@@ -476,21 +471,21 @@ mod pattern_count_tests {
         let primary1 = b"GGGGAAAAAAAATTTT";
         let secondary1 = b"";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1);
 
         // One mismatch
         let primary2 = b"GGGGAAAAACAATTTT";
         let secondary2 = b"";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 1);
 
         // Two mismatches
         let primary3 = b"GGGGAAAACCAATTTT";
         let secondary3 = b"";
         let mut counts3 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary3, secondary3, &mut counts3);
+        counter.count_patterns(&[primary3, secondary3], &mut counts3);
         assert_eq!(counts3[0], 1);
     }
 
@@ -504,7 +499,7 @@ mod pattern_count_tests {
         let primary1 = b"GGGGAAAAAAAATTTT";
         let secondary1 = b"";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(
             counts1[0], 0,
             "Exact match should not count with inexact_only"
@@ -514,7 +509,7 @@ mod pattern_count_tests {
         let primary2 = b"GGGGAAAAACAATTTT";
         let secondary2 = b"";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 1, "Inexact match should count");
     }
 
@@ -528,14 +523,14 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCTTTT";
         let secondary1 = b"";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1, "Should count when pattern not found");
 
         // Sequence with pattern (should not count when inverted)
         let primary2 = b"GGGGAAAAAAAATTTT";
         let secondary2 = b"";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 0, "Should not count when pattern found");
     }
 
@@ -559,7 +554,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "First pattern found");
         assert_eq!(counts[1], 1, "Second pattern found");
@@ -576,7 +571,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGTTTTTTTTCCCC";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in secondary");
     }
@@ -591,14 +586,14 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCCCCCTTTT";
         let secondary1 = b"GGGGAAAATTTT";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1);
 
         // Test match in secondary
         let primary2 = b"GGGGAAAATTTT";
         let secondary2 = b"GGGGCCCCCCCCTTTT";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 1);
     }
 
@@ -632,14 +627,14 @@ mod pattern_count_tests {
         let primary1 = b"GGGGAAAAAAAATTTT";
         let secondary1 = b"";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1);
 
         // One mismatch (should not count with k=0)
         let primary2 = b"GGGGAAAAACAATTTT";
         let secondary2 = b"";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 0);
     }
 
@@ -653,7 +648,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCTTTT";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in primary");
     }
@@ -675,7 +670,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCGGGG";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "First pattern found");
         assert_eq!(counts[1], 1, "Second pattern found");
@@ -690,7 +685,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGTTTTCCCC";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Pattern should be found in secondary");
     }
@@ -703,21 +698,21 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCTTTT";
         let secondary1 = b"GGGGAAAATTTT";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1);
 
         // Test match in secondary
         let primary2 = b"GGGGAAAATTTT";
         let secondary2 = b"GGGGCCCCTTTT";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 1);
 
         // Test match in both (should still count as 1)
         let primary3 = b"GGGGCCCCTTTT";
         let secondary3 = b"GGGGCCCCTTTT";
         let mut counts3 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary3, secondary3, &mut counts3);
+        counter.count_patterns(&[primary3, secondary3], &mut counts3);
         assert_eq!(counts3[0], 1);
     }
 
@@ -729,7 +724,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGCCCCTTTT";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 0, "Pattern should not be found");
     }
@@ -742,14 +737,14 @@ mod pattern_count_tests {
         let primary1 = b"GGGGCCCCTTTT";
         let secondary1 = b"GGGGCCCCTTTT";
         let mut counts1 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary1, secondary1, &mut counts1);
+        counter.count_patterns(&[primary1, secondary1], &mut counts1);
         assert_eq!(counts1[0], 1, "Should count when pattern not found");
 
         // Sequence with pattern (should not count when inverted)
         let primary2 = b"GGGGAAAATTTT";
         let secondary2 = b"GGGGCCCCTTTT";
         let mut counts2 = vec![0; counter.num_patterns()];
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
         assert_eq!(counts2[0], 0, "Should not count when pattern found");
     }
 
@@ -764,7 +759,7 @@ mod pattern_count_tests {
         let secondary = b"GGGGTTTTCCCC";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "Primary pattern found");
         assert_eq!(counts[1], 1, "Secondary pattern found");
@@ -797,7 +792,7 @@ mod pattern_count_tests {
         ];
 
         for (primary, secondary) in records {
-            counter.count_patterns(primary, secondary, &mut counts);
+            counter.count_patterns(&[primary, secondary], &mut counts);
         }
 
         assert_eq!(
@@ -814,7 +809,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 0, "Should not count in empty secondary");
     }
@@ -828,7 +823,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 1, "AAA pattern found");
         assert_eq!(counts[1], 1, "AAAA pattern found");
@@ -843,7 +838,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         // Both patterns should be found (overlapping matches)
         assert_eq!(counts[0], 1, "AAA pattern found");
@@ -859,7 +854,7 @@ mod pattern_count_tests {
         let secondary = b"";
         let mut counts = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary, secondary, &mut counts);
+        counter.count_patterns(&[primary, secondary], &mut counts);
 
         assert_eq!(counts[0], 0, "Case sensitive pattern should not match");
 
@@ -868,7 +863,7 @@ mod pattern_count_tests {
         let secondary2 = b"";
         let mut counts2 = vec![0; counter.num_patterns()];
 
-        counter.count_patterns(primary2, secondary2, &mut counts2);
+        counter.count_patterns(&[primary2, secondary2], &mut counts2);
 
         assert_eq!(counts2[0], 1, "Same case should match");
     }

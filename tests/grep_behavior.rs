@@ -480,3 +480,75 @@ fn count_rejects_compress() {
         assert!(!fx.run(false, &args).0, "{flag} -c should be rejected");
     }
 }
+
+/// A third segment (an index read) is searched by positional patterns and
+/// written with `--mate both`; `-r`/`-R` stay on the mates.
+#[test]
+fn three_segments() {
+    const I1: [&str; 4] = ["ACACAC", "ACACAC", "TGCATG", "ACACAC"];
+    let fx = Fixture::new();
+    let fastq = |name: &str, seqs: &[&str; 4]| {
+        let mut s = String::new();
+        for (i, seq) in seqs.iter().enumerate() {
+            writeln!(s, "@r{i}\n{seq}\n+\n{}", "I".repeat(seq.len())).unwrap();
+        }
+        fx.file(name, &s)
+    };
+    let ins = [
+        fastq("t_1.fq", &R1),
+        fastq("t_2.fq", &R2),
+        fastq("t_3.fq", &I1),
+    ];
+    let triple = fx.dir.path().join("t.cbq");
+    let ok = Command::new(env!("CARGO_BIN_EXE_bqtools"))
+        .arg("encode")
+        .args(&ins)
+        .args(["--segments", "3", "-o"])
+        .arg(&triple)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+
+    // every backend must agree; returns their (sorted) stdout lines
+    let grep = |args: &[&str]| {
+        let runs: Vec<_> = backends()
+            .iter()
+            .map(|&b| {
+                let out = Command::new(env!("CARGO_BIN_EXE_bqtools"))
+                    .arg("grep")
+                    .arg(&triple)
+                    .args(expand(args, b))
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "backend {b}: grep {args:?} failed");
+                let got = String::from_utf8(out.stdout).unwrap();
+                sorted_lines(&if b == 1 {
+                    got.replace(['[', ']'], "")
+                } else {
+                    got
+                })
+            })
+            .collect();
+        assert!(
+            runs.windows(2).all(|w| w[0] == w[1]),
+            "backends disagree: {args:?}"
+        );
+        runs.into_iter().next().unwrap()
+    };
+    let all = |i: usize| {
+        let mut v = pair(&[i]);
+        v.push(format!("r{i}\t{}", I1[i]));
+        v.sort();
+        v
+    };
+
+    assert_eq!(grep(&["@TGCAT"]), all(2));
+    assert_eq!(grep(&["-r", "@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-R", "@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-m", "1", "@GATTA"]), mate(&R1, &[1]));
+    assert_eq!(grep(&["-C", "@ACAC"]), ["3"]);
+    assert_eq!(
+        grep(&["-P", "@TGCAT"]),
+        sorted_lines("name\tcount\tfrac_total\nTGCAT\t1\t0.25\n")
+    );
+}

@@ -36,6 +36,8 @@ bqtools grep sample.cbq ACGTACGT --range ..12
 bqtools grep sample.cbq ACGTACGT -m 1 -o hits_R1.fq
 ```
 
+Records with more than two segments (e.g. an index read, see [`encode --segments`](encoding.md#more-than-two-reads-per-record)) are searched the same way: positional patterns match any segment, `-r`/`-R` stay on R1/R2, and every segment is written.
+
 !!! tip
     Anchoring a barcode with [`--range`](../commands/grep.md#grep--range) is faster and avoids hits deeper in the read.
 

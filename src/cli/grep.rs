@@ -54,7 +54,7 @@ pub struct GrepArgs {
     #[clap(short = 'R', long)]
     pub reg2: Vec<String>,
 
-    /// Pattern(s) to search for in either sequence
+    /// Pattern(s) to search for in any segment (either mate, or an index read)
     ///
     /// Multiple patterns are combined with AND logic unless `--or-logic` is set.
     #[clap(value_name = "PATTERN")]
@@ -67,7 +67,7 @@ pub struct GrepArgs {
     /// Match patterns against the sequence header instead of the sequence
     ///
     /// `-r`/`--sfile` patterns match the primary header, `-R`/`--xfile` patterns
-    /// match the extended header, and positional/`--file` patterns match either.
+    /// match the extended header, and positional/`--file` patterns match any segment's.
     /// Conflicts with `--rc` (reverse complement is undefined for header text)
     /// and `--range` (which addresses sequence coordinates). Colorized output is
     /// disabled in header mode.
@@ -88,8 +88,7 @@ pub struct GrepArgs {
 
     /// Only match patterns that are within this range.
     ///
-    /// 0-based and end-exclusive, applied to both primary and extended
-    /// sequences. Bounds past the end of a sequence are clamped to its length.
+    /// 0-based and end-exclusive, applied to every segment. Bounds past the end of a sequence are clamped to its length.
     ///
     /// Examples: --range=0..100, --range=..30, --range=60..
     #[clap(long, conflicts_with = "header")]

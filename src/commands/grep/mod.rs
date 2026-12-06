@@ -134,7 +134,6 @@ fn count_only_decode(args: &GrepCommand, reader: &mut BinseqReader) {
 pub fn run(args: &GrepCommand) -> Result<()> {
     args.grep.validate()?;
     let mut reader = args.input.reader()?;
-    crate::commands::utils::ensure_mates(&reader, "grep")?;
     let range = args.input.range(reader.num_records()?)?;
     count_only_decode(args, &mut reader);
     if args.grep.pattern_count {
