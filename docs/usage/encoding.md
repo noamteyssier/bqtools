@@ -15,6 +15,19 @@ bqtools encode sample_R1.fastq.gz sample_R2.fastq.gz -o sample.cbq
 bqtools encode sample_R1.fastq.gz sample_R2.fastq.gz
 ```
 
+## More than two reads per record
+
+[`--segments`](../commands/encode.md#encode--segments) stores up to 8 reads per record in cbq, e.g. R1, R2 and the index reads. Files are read in order, one segment each; `-o` is required.
+
+```bash
+bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 -o sample.cbq
+
+# interleaved: every 3 consecutive records form one
+bqtools encode interleaved.fq -I --segments 3 -o sample.cbq
+```
+
+`decode`, `cat`, `sample`, `split`, `revcomp` and `verify` handle any number of segments; `grep`, `qc` and `pipe` work on mates and refuse files with more than two.
+
 The variant comes from [`-m`](../commands/encode.md#encode--mode), else the `-o` extension, else `cbq`.
 
 ```bash

@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use crate::{
     cli::{FileFormat, Mate},
     commands::{
@@ -152,10 +153,13 @@ impl ParallelProcessor for FilterProcessor {
     fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
         self.local_total += 1;
 
-        let sbuf = record.sseq();
-        let xbuf = record.xseq();
+        let sbuf = record.seg_seq(0);
+        let xbuf = mate(&record, BinseqRecord::seg_seq);
         let matched = if self.header {
-            self.pattern_match(record.sheader(), record.xheader())
+            self.pattern_match(
+                record.seg_header(0),
+                mate(&record, BinseqRecord::seg_header),
+            )
         } else {
             self.pattern_match(sbuf, xbuf)
         };
@@ -167,13 +171,13 @@ impl ParallelProcessor for FilterProcessor {
             }
 
             let squal = if record.has_quality() {
-                record.squal()
+                record.seg_qual(0)
             } else {
                 fill_qual(&mut self.squal, sbuf.len())
             };
 
-            let xqual = if record.is_paired() && record.has_quality() {
-                record.xqual()
+            let xqual = if (record.num_segments() > 1) && record.has_quality() {
+                mate(&record, BinseqRecord::seg_qual)
             } else {
                 fill_qual(&mut self.xqual, xbuf.len())
             };
@@ -181,12 +185,12 @@ impl ParallelProcessor for FilterProcessor {
             self.batch.push_pair(
                 self.mate.unwrap_or(Mate::One),
                 SeqRead {
-                    header: record.sheader(),
+                    header: record.seg_header(0),
                     seq: sbuf,
                     qual: squal,
                 },
                 SeqRead {
-                    header: record.xheader(),
+                    header: mate(&record, BinseqRecord::seg_header),
                     seq: xbuf,
                     qual: xqual,
                 },

@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
@@ -104,8 +105,8 @@ impl Hist for SeqLenHistogram {
 pub struct SequenceLengthDistribution(Pair<SeqLenHistogram>);
 impl SequenceLengthDistribution {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.slen() as usize);
-        self.0.t[1].push(record.xlen() as usize);
+        self.0.t[0].push(record.seg_len(0));
+        self.0.t[1].push(mate(record, BinseqRecord::seg_seq).len());
     }
 
     pub fn sync_final(&mut self) {

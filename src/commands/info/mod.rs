@@ -133,7 +133,7 @@ struct CbqInfo {
     format: &'static str,
     version: u8,
     writer: Option<String>,
-    paired: bool,
+    segments: usize,
     quality: bool,
     headers: bool,
     flags: bool,
@@ -150,6 +150,8 @@ struct CbqInfo {
     overhead_bytes: u64,
     /// Attribute ids written by a newer binseq and skipped by this one
     unknown_attributes: Vec<u8>,
+    /// Key-value metadata section (v2 files), in file order
+    metadata: Vec<(String, String)>,
     #[serde(skip)]
     index: cbq::Index,
 }
@@ -231,7 +233,7 @@ impl CbqInfo {
             format: "CBQ",
             version: header.version,
             writer: header.writer().map(str::to_string),
-            paired: header.is_paired(),
+            segments: header.num_segments(),
             quality: header.has_qualities(),
             headers: header.has_headers(),
             flags: header.has_flags(),
@@ -244,6 +246,11 @@ impl CbqInfo {
             other_bytes,
             overhead_bytes: file_size.saturating_sub(data_bytes),
             unknown_attributes: unknown_attributes.into_iter().collect(),
+            metadata: reader
+                .metadata()
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
             index,
         })
     }
@@ -262,10 +269,13 @@ impl CbqInfo {
             pprint_block_size(self.file_size as f64)
         );
         section("           Metadata            ");
-        println!("Paired              : {}", self.paired);
+        println!("Segments            : {}", self.segments);
         println!("Quality             : {}", self.quality);
         println!("Headers             : {}", self.headers);
         println!("Flags               : {}", self.flags);
+        for (key, value) in &self.metadata {
+            println!("{key:<20}: {value}");
+        }
         section("          Compression          ");
         println!(
             "Virtual Block Size  : {}",

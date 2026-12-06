@@ -11,13 +11,15 @@ use anyhow::bail;
 use anyhow::Result;
 use binseq::{
     cbq, write::Format, BinseqReader, BinseqRecord, BinseqWriter, BinseqWriterBuilder,
-    SequencingRecordBuilder,
+    SequencingRecord, SequencingSegment, MAX_INLINE_SEGMENTS,
 };
 use gzp::{
     deflate::Gzip,
     par::compress::{ParCompress, ParCompressBuilder},
 };
 use log::{trace, warn};
+
+use crate::cli::BinseqMode;
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
@@ -44,12 +46,15 @@ pub fn match_output<P: AsRef<Path>>(path: Option<P>) -> Result<Box<dyn Write + S
     Ok(Box::new(BufWriter::new(inner)))
 }
 
-/// Warns (once per run) that VBQ output is deprecated; call wherever a VBQ writer is built.
-pub fn warn_vbq_write() {
+/// Warns (once per run) that writing `mode` is deprecated if it is BQ or VBQ; call
+/// wherever a BINSEQ writer is built.
+pub fn warn_deprecated_write(mode: BinseqMode) {
     static ONCE: std::sync::Once = std::sync::Once::new();
-    ONCE.call_once(|| {
-        warn!("Writing VBQ is deprecated and will be removed in a future release; write CBQ instead (reading VBQ stays supported)");
-    });
+    if mode != BinseqMode::Cbq {
+        ONCE.call_once(|| {
+            warn!("Writing {} is deprecated and will be removed in a future release; write CBQ instead (reading it stays supported)", mode.extension().trim_start_matches('.').to_uppercase());
+        });
+    }
 }
 
 /// Builds a writer with the record layout of the input at `path` (read by `reader`).
@@ -58,11 +63,15 @@ pub fn warn_vbq_write() {
 /// settings rather than the input's, settled once from the start of the input.
 pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWriterBuilder> {
     Ok(match reader {
-        BinseqReader::Bq(r) => BinseqWriterBuilder::from_bq_header(r.header()),
-        // VBQ writing is deprecated in binseq 0.12 but VBQ-in, VBQ-out stays supported
+        // BQ and VBQ writing is deprecated in binseq 0.12 but BQ/VBQ-in, -out stays supported
+        #[allow(deprecated)]
+        BinseqReader::Bq(r) => {
+            warn_deprecated_write(BinseqMode::Bq);
+            BinseqWriterBuilder::from_bq_header(r.header())
+        }
         #[allow(deprecated)]
         BinseqReader::Vbq(r) => {
-            warn_vbq_write();
+            warn_deprecated_write(BinseqMode::Vbq);
             BinseqWriterBuilder::from_vbq_header(r.header())
         }
         BinseqReader::Cbq(r) => {
@@ -96,7 +105,7 @@ pub fn process<P: binseq::ParallelProcessor>(
 /// A CBQ builder for the record layout of `header`, with default codec settings.
 pub fn cbq_builder(header: &cbq::FileHeader) -> BinseqWriterBuilder {
     BinseqWriterBuilder::new(Format::Cbq)
-        .paired(header.is_paired())
+        .segments(header.num_segments() as u8)
         .quality(header.has_qualities())
         .headers(header.has_headers())
         .flags(header.has_flags())
@@ -135,37 +144,81 @@ fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Resu
         .map_or(CODEC_SAMPLE_SIZE, |n| n.min(CODEC_SAMPLE_SIZE));
     let sample = OwnedRecords::default();
     reader.process_parallel_range(sample.clone(), 1, 0..n)?;
-    for [sseq, squal, sheader, xseq, xqual, xheader] in sample.0.lock().unwrap().iter() {
-        let mut rec = SequencingRecordBuilder::default()
-            .s_seq(sseq)
-            .s_qual(squal)
-            .s_header(sheader);
-        if w.header().is_paired() {
-            rec = rec.x_seq(xseq).x_qual(xqual).x_header(xheader);
-        }
-        if !w.push_sample(rec.build()?)? {
+    for (flag, segs) in sample.0.lock().unwrap().iter() {
+        let seg = |i: usize| {
+            let [seq, qual, header] = &segs[i];
+            SequencingSegment::new(seq).qual(qual).header(header)
+        };
+        if !with_segments(segs.len(), seg, *flag, |rec| w.push_sample(rec))? {
             break;
         }
     }
     Ok(())
 }
 
-/// Owned copies of records: `[sseq, squal, sheader, xseq, xqual, xheader]`.
+/// An owned record: its flag and each segment's `[seq, qual, header]`.
+type OwnedRecord = (Option<u64>, Vec<[Vec<u8>; 3]>);
+
+/// Owned copies of records.
 #[derive(Clone, Default)]
-struct OwnedRecords(Arc<Mutex<Vec<[Vec<u8>; 6]>>>);
+struct OwnedRecords(Arc<Mutex<Vec<OwnedRecord>>>);
 impl binseq::ParallelProcessor for OwnedRecords {
     fn process_record<R: BinseqRecord>(&mut self, r: R) -> binseq::Result<()> {
-        let fields = [
-            r.sseq(),
-            r.squal(),
-            r.sheader(),
-            r.xseq(),
-            r.xqual(),
-            r.xheader(),
-        ];
-        self.0.lock().unwrap().push(fields.map(<[u8]>::to_vec));
+        let segs = r
+            .segments()
+            .map(|s| [s.seq(), s.qual(), s.header()].map(<[u8]>::to_vec))
+            .collect();
+        self.0.lock().unwrap().push((r.flag(), segs));
         Ok(())
     }
+}
+
+/// Field `f` (e.g. `R::seg_seq`) of the mate (segment 1), or empty for single-segment records.
+pub fn mate<'a, R: BinseqRecord>(r: &'a R, f: fn(&'a R, usize) -> &'a [u8]) -> &'a [u8] {
+    if r.num_segments() > 1 {
+        f(r, 1)
+    } else {
+        &[]
+    }
+}
+
+/// Bails if records of `reader` have more than two segments: `command` works on mates.
+pub fn ensure_mates(reader: &BinseqReader, command: &str) -> Result<()> {
+    let n = reader.num_segments();
+    anyhow::ensure!(
+        n <= 2,
+        "`{command}` supports records of up to 2 segments (mates); this file has {n}"
+    );
+    Ok(())
+}
+
+/// Calls `f` with a record of the `n` segments `seg(0..n)`, held inline when they fit.
+pub fn with_segments<'a, T>(
+    n: usize,
+    seg: impl Fn(usize) -> SequencingSegment<'a>,
+    flag: Option<u64>,
+    f: impl FnOnce(SequencingRecord<'_>) -> T,
+) -> T {
+    if n <= MAX_INLINE_SEGMENTS {
+        let mut rec = (0..n).fold(SequencingRecord::new(), |r, i| r.segment(seg(i)));
+        rec.flag = flag;
+        f(rec)
+    } else {
+        let segs: Vec<_> = (0..n).map(seg).collect();
+        f(SequencingRecord::from_segments(&segs, flag))
+    }
+}
+
+/// Calls `f` with a [`SequencingRecord`] copy of `r`: every segment, its flag, and its
+/// qualities when it has them.
+pub fn copy_record<R: BinseqRecord, T>(r: &R, f: impl FnOnce(SequencingRecord<'_>) -> T) -> T {
+    let qual = r.has_quality();
+    let seg = |i| {
+        SequencingSegment::new(r.seg_seq(i))
+            .opt_qual(qual.then(|| r.seg_qual(i)))
+            .header(r.seg_header(i))
+    };
+    with_segments(r.num_segments(), seg, r.flag(), f)
 }
 
 #[derive(Clone, Copy, Default, Debug, clap::ValueEnum)]

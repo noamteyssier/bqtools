@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use anyhow::Result;
 use binseq::BinseqRecord;
 use serde::Serialize;
@@ -91,8 +92,8 @@ impl Hist for QualHistogram {
 pub struct PerSequenceQuality(Pair<QualHistogram>);
 impl PerSequenceQuality {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.squal());
-        self.0.t[1].push(record.xqual());
+        self.0.t[0].push(record.seg_qual(0));
+        self.0.t[1].push(mate(record, BinseqRecord::seg_qual));
     }
 
     pub fn sync_final(&mut self) {

@@ -47,33 +47,23 @@ fn write_field<H: Hasher>(hasher: &mut H, data: &[u8]) {
 fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mate: Mate) -> u64 {
     let mut hasher = Xxh3::new();
 
-    let include_extended = record.is_paired() && matches!(mate, Mate::Two | Mate::Both);
-
-    for (ext, included) in [
-        (false, matches!(mate, Mate::One | Mate::Both)),
-        (true, include_extended),
-    ] {
+    for seg in record.segments() {
+        let included = match mate {
+            Mate::One => seg.index() == 0,
+            Mate::Two => seg.index() == 1,
+            Mate::Both => true,
+        };
         if !included {
             continue;
         }
         if fields.seq {
-            write_field(&mut hasher, if ext { record.xseq() } else { record.sseq() });
+            write_field(&mut hasher, seg.seq());
         }
         if fields.qual && record.has_quality() {
-            write_field(
-                &mut hasher,
-                if ext { record.xqual() } else { record.squal() },
-            );
+            write_field(&mut hasher, seg.qual());
         }
         if fields.headers {
-            write_field(
-                &mut hasher,
-                if ext {
-                    record.xheader()
-                } else {
-                    record.sheader()
-                },
-            );
+            write_field(&mut hasher, seg.header());
         }
     }
     if fields.flags {
@@ -152,60 +142,39 @@ impl ParallelProcessor for VerifyProcessor {
 mod tests {
     use std::num::Wrapping;
 
-    use binseq::BitSize;
-
     use super::*;
 
-    /// Minimal `BinseqRecord` impl for exercising `hash_record` directly.
+    /// Minimal single-segment `BinseqRecord` impl for exercising `hash_record` directly.
     struct MockRecord {
-        sseq: Vec<u8>,
-        slen: u64,
-        squal: Vec<u8>,
-        sheader: Vec<u8>,
+        seq: Vec<u8>,
+        header: Vec<u8>,
         flag: Option<u64>,
     }
     impl BinseqRecord for MockRecord {
-        fn bitsize(&self) -> BitSize {
-            BitSize::Two
-        }
         fn index(&self) -> u64 {
             0
         }
         fn flag(&self) -> Option<u64> {
             self.flag
         }
-        fn sheader(&self) -> &[u8] {
-            &self.sheader
+        fn num_segments(&self) -> usize {
+            1
         }
-        fn xheader(&self) -> &[u8] {
-            b""
+        fn seg_seq(&self, _: usize) -> &[u8] {
+            &self.seq
         }
-        fn slen(&self) -> u64 {
-            self.slen
-        }
-        fn xlen(&self) -> u64 {
-            0
-        }
-        fn sbuf(&self) -> &[u64] {
+        fn seg_qual(&self, _: usize) -> &[u8] {
             &[]
         }
-        fn xbuf(&self) -> &[u64] {
-            &[]
-        }
-        fn squal(&self) -> &[u8] {
-            &self.squal
-        }
-        fn sseq(&self) -> &[u8] {
-            &self.sseq
+        fn seg_header(&self, _: usize) -> &[u8] {
+            &self.header
         }
     }
 
     fn record(seq: &[u8], header: &[u8], flag: Option<u64>) -> MockRecord {
         MockRecord {
-            sseq: seq.to_vec(),
-            slen: seq.len() as u64,
-            squal: Vec::new(),
-            sheader: header.to_vec(),
+            seq: seq.to_vec(),
+            header: header.to_vec(),
             flag,
         }
     }

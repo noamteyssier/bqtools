@@ -1,11 +1,11 @@
 use std::io::Write;
 
 use anyhow::{bail, Result};
-use binseq::{cbq, BinseqWriterBuilder, SequencingRecordBuilder};
+use binseq::{cbq, BinseqWriterBuilder, SequencingSegment};
 use log::trace;
 use paraseq::{
     fastx::{self},
-    prelude::{PairedParallelProcessor, ParallelProcessor},
+    prelude::{MultiParallelProcessor, PairedParallelProcessor, ParallelProcessor},
     Record,
 };
 
@@ -17,7 +17,7 @@ use crate::{
             utils::{get_interleaved_sequence_len, get_sequence_len},
         },
         match_output,
-        utils::{settle_codecs, CODEC_SAMPLE_SIZE},
+        utils::{settle_codecs, with_segments, CODEC_SAMPLE_SIZE},
     },
     types::BoxedReader,
 };
@@ -38,9 +38,8 @@ pub fn encode_collection(
     let ohandle = match_output(opath)?;
     let mut builder = builder(mode, &config);
 
-    if !matches!(collection.collection_type(), fastx::CollectionType::Single) {
-        builder = builder.paired(true);
-    }
+    let (n_readers, per_reader) = spot_shape(collection.collection_type());
+    builder = builder.segments((n_readers * per_reader) as u8);
 
     // insert the slen and xlen on the builder for BQ
     if matches!(mode, BinseqMode::Bq) {
@@ -74,56 +73,64 @@ pub fn encode_collection(
     finish(&mut processor)
 }
 
-/// Pushes the first records of the collection's first input (pair) as a codec sample,
+/// Readers per spot and consecutive records per reader in a spot; their product is the
+/// number of segments per record.
+fn spot_shape(ctype: fastx::CollectionType) -> (usize, usize) {
+    match ctype {
+        fastx::CollectionType::Single => (1, 1),
+        fastx::CollectionType::Paired => (2, 1),
+        fastx::CollectionType::Interleaved => (1, 2),
+        fastx::CollectionType::Multi { arity } => (arity, 1),
+        fastx::CollectionType::InterleavedMulti { arity } => (1, arity),
+    }
+}
+
+/// Pushes the first records of the collection's first spot of inputs as a codec sample,
 /// then rewinds the readers.
 fn sample_collection(
     collection: &mut fastx::Collection<BoxedReader>,
     w: &mut cbq::ColumnarBlockWriter<std::io::Sink>,
 ) -> Result<()> {
-    let ctype = collection.collection_type();
+    let (n_readers, per_reader) = spot_shape(collection.collection_type());
     let inner = collection.inner_mut();
     let mut sets = Vec::new();
-    let n_readers = if matches!(ctype, fastx::CollectionType::Paired) {
-        2
-    } else {
-        1
-    };
     for reader in &mut inner[..n_readers] {
-        let mut rset = reader.new_record_set_with_size(CODEC_SAMPLE_SIZE);
+        let mut rset = reader.new_record_set_with_size(CODEC_SAMPLE_SIZE * per_reader);
         rset.fill(reader)?;
         sets.push(rset);
     }
-    push_sample_pairs(&sets, ctype, w)?;
+    push_sample_spots(&sets, per_reader, w)?;
     for (reader, rset) in inner.iter_mut().zip(&mut sets) {
         reader.reload(rset)?;
     }
     Ok(())
 }
 
-fn push_sample_pairs(
+/// Pushes spots of `per_reader` consecutive records from each of `sets` until a set runs out.
+fn push_sample_spots(
     sets: &[fastx::RecordSet],
-    ctype: fastx::CollectionType,
+    per_reader: usize,
     w: &mut cbq::ColumnarBlockWriter<std::io::Sink>,
 ) -> Result<()> {
-    let mut r1 = sets[0].iter();
-    let mut r2 = sets.get(1).map(|s| s.iter());
-    while let Some(rec1) = r1.next() {
-        let rec1 = rec1?;
-        let rec2 = match (&mut r2, ctype) {
-            (Some(r2), _) => r2.next().transpose()?,
-            (None, fastx::CollectionType::Interleaved) => r1.next().transpose()?,
-            (None, _) => None,
+    let mut iters: Vec<_> = sets.iter().map(fastx::RecordSet::iter).collect();
+    let mut spot = Vec::new();
+    'spots: loop {
+        spot.clear();
+        for it in &mut iters {
+            for _ in 0..per_reader {
+                match it.next() {
+                    Some(rec) => spot.push(rec?),
+                    None => break 'spots,
+                }
+            }
+        }
+        let spot_seqs: Vec<_> = spot.iter().map(Record::seq).collect();
+        let seg = |i: usize| {
+            SequencingSegment::new(&spot_seqs[i])
+                .opt_qual(spot[i].qual())
+                .header(spot[i].id())
         };
-        let (sseq, xseq) = (rec1.seq(), rec2.as_ref().map(Record::seq));
-        let rec = SequencingRecordBuilder::default()
-            .s_seq(&sseq)
-            .opt_s_qual(rec1.qual())
-            .s_header(rec1.id())
-            .opt_x_seq(xseq.as_deref())
-            .opt_x_qual(rec2.as_ref().and_then(Record::qual))
-            .opt_x_header(rec2.as_ref().map(Record::id))
-            .build()?;
-        if !w.push_sample(rec)? {
+        if !with_segments(spot.len(), seg, None, |rec| w.push_sample(rec))? {
             break;
         }
     }
@@ -137,16 +144,12 @@ fn process_collection<P>(
 ) -> Result<()>
 where
     P: for<'a> ParallelProcessor<fastx::RefRecord<'a>>
-        + for<'a> PairedParallelProcessor<fastx::RefRecord<'a>>,
+        + for<'a> PairedParallelProcessor<fastx::RefRecord<'a>>
+        + for<'a> MultiParallelProcessor<fastx::RefRecord<'a>>,
 {
-    let kind = match collection.collection_type() {
-        fastx::CollectionType::Single => "single",
-        fastx::CollectionType::Paired => "paired",
-        fastx::CollectionType::Interleaved => "interleaved",
-        _ => bail!("Unsupported collection type"),
-    };
     trace!(
-        "Processing {kind} collection of size {}",
+        "Processing {:?} collection of size {}",
+        collection.collection_type(),
         collection.inner().len()
     );
     match collection.collection_type() {
@@ -154,16 +157,22 @@ where
         fastx::CollectionType::Paired => {
             collection.process_parallel_paired(processor, threads, None)?;
         }
-        _ => collection.process_parallel_interleaved(processor, threads, None)?,
+        fastx::CollectionType::Interleaved => {
+            collection.process_parallel_interleaved(processor, threads, None)?;
+        }
+        fastx::CollectionType::Multi { .. } => {
+            collection.process_parallel_multi(processor, threads, None)?;
+        }
+        fastx::CollectionType::InterleavedMulti { .. } => {
+            collection.process_parallel_multi_interleaved(processor, threads, None)?;
+        }
     }
     Ok(())
 }
 
 /// Common writer settings for every input type.
 fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
-    if mode == BinseqMode::Vbq {
-        crate::commands::utils::warn_vbq_write();
-    }
+    crate::commands::utils::warn_deprecated_write(mode);
     BinseqWriterBuilder::new(mode.into())
         .block_size(config.block_size)
         .compression(config.compress)

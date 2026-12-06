@@ -8,22 +8,24 @@ pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 use anyhow::{bail, Result};
 use log::{info, warn};
 
-pub fn build_writer(args: &OutputFile, format: FileFormat, paired: bool) -> Result<SplitWriter> {
-    // Split writer
+/// A writer for records of `num_segments` segments: one file per segment with `--prefix`.
+pub fn build_writer(
+    args: &OutputFile,
+    format: FileFormat,
+    num_segments: usize,
+) -> Result<SplitWriter> {
     if args.prefix.is_some() {
-        if !paired {
-            bail!("Cannot split file into two. No extended sequence channel");
+        if num_segments < 2 {
+            bail!("Cannot split single-segment records into separate files");
         }
         if args.mate != Mate::Both {
-            bail!("`--prefix` writes both mates to separate files; use `-o` with `--mate 1|2`");
+            bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate 1|2`");
         }
-        let (r1, r2) = args.as_paired_writer(format)?;
-        Ok(SplitWriter::Split {
-            left: r1,
-            right: r2,
-        })
+        Ok(SplitWriter::Split(
+            args.as_split_writers(format, num_segments)?,
+        ))
     } else {
-        if !paired && args.mate != Mate::Both {
+        if num_segments < 2 && args.mate != Mate::Both {
             warn!("Ignoring `--mate/-m` flag as only single channel found in file");
         }
 
@@ -43,8 +45,8 @@ pub fn run_with(
     let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
     let format = output.format()?;
-    let writer = build_writer(output, format, reader.is_paired())?;
-    let mate = if reader.is_paired() {
+    let writer = build_writer(output, format, reader.num_segments())?;
+    let mate = if reader.num_segments() > 1 {
         output.mate
     } else {
         Mate::One

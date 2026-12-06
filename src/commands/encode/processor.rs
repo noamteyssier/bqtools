@@ -6,12 +6,14 @@ use std::{
     },
 };
 
-use binseq::{BinseqWriter, SequencingRecord, SequencingRecordBuilder};
+use binseq::{BinseqWriter, SequencingRecord, SequencingSegment, MAX_INLINE_SEGMENTS};
 use paraseq::{
-    prelude::{PairedParallelProcessor, ParallelProcessor},
+    prelude::{MultiParallelProcessor, PairedParallelProcessor, ParallelProcessor},
     IntoParaseqError,
 };
 use std::sync::Mutex;
+
+use crate::commands::utils::{copy_record, with_segments};
 
 pub struct Encoder<W: Write + Send> {
     /// Thread-local writer for the encoder.
@@ -54,13 +56,27 @@ impl<W: Write + Send> Encoder<W> {
     }
 
     /// Push a record into the thread-local writer, counting it as written or skipped.
-    fn push(&mut self, rec: SequencingRecord<'_>) -> binseq::Result<()> {
-        if self.t_writer.push(rec)? {
+    fn push(&mut self, rec: &SequencingRecord<'_>) -> binseq::Result<()> {
+        if self.t_writer.push(*rec)? {
             self.t_count += 1;
         } else {
             self.t_skip += 1;
         }
         Ok(())
+    }
+
+    /// Pushes the FASTX records of one spot, one segment each.
+    fn process_records<Rf: paraseq::Record>(&mut self, records: &[Rf]) -> paraseq::Result<()> {
+        // paraseq spots hold at most MAX_ARITY (8) records, so no allocation per record
+        let seqs: [_; MAX_INLINE_SEGMENTS] =
+            std::array::from_fn(|i| records.get(i).map(paraseq::Record::seq));
+        let seg = |i: usize| {
+            SequencingSegment::new(seqs[i].as_deref().unwrap_or_default())
+                .opt_qual(records[i].qual())
+                .header(records[i].id())
+        };
+        with_segments(records.len(), seg, None, |rec| self.push(&rec))
+            .map_err(IntoParaseqError::into_paraseq_error)
     }
 
     fn batch_complete(&mut self) -> binseq::Result<()> {
@@ -93,14 +109,7 @@ impl<W: Write + Send> Encoder<W> {
 
 impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> {
     fn process_record(&mut self, record: Rf) -> paraseq::Result<()> {
-        let seq = record.seq();
-        let rec = SequencingRecordBuilder::default()
-            .s_seq(&seq)
-            .opt_s_qual(record.qual())
-            .s_header(record.id())
-            .build()
-            .map_err(IntoParaseqError::into_paraseq_error)?;
-        self.push(rec).map_err(IntoParaseqError::into_paraseq_error)
+        self.process_records(&[record])
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
@@ -114,18 +123,20 @@ impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> 
 
 impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encoder<W> {
     fn process_record_pair(&mut self, record1: Rf, record2: Rf) -> paraseq::Result<()> {
-        let s_seq = record1.seq();
-        let x_seq = record2.seq();
-        let rec = SequencingRecordBuilder::default()
-            .s_seq(&s_seq)
-            .opt_s_qual(record1.qual())
-            .s_header(record1.id())
-            .x_seq(&x_seq)
-            .opt_x_qual(record2.qual())
-            .x_header(record2.id())
-            .build()
-            .map_err(IntoParaseqError::into_paraseq_error)?;
-        self.push(rec).map_err(IntoParaseqError::into_paraseq_error)
+        self.process_records(&[record1, record2])
+    }
+    fn on_batch_complete(&mut self) -> paraseq::Result<()> {
+        self.batch_complete()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn on_thread_complete(&mut self) -> paraseq::Result<()> {
+        self.thread_complete()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+}
+impl<W: Write + Send, Rf: paraseq::Record> MultiParallelProcessor<Rf> for Encoder<W> {
+    fn process_multi_record(&mut self, records: &[Rf]) -> paraseq::Result<()> {
+        self.process_records(records)
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
@@ -138,23 +149,7 @@ impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encod
 }
 impl<W: Write + Send> binseq::ParallelProcessor for Encoder<W> {
     fn process_record<R: binseq::BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
-        let rec = if self.t_writer.is_paired() {
-            SequencingRecordBuilder::default()
-                .s_seq(record.sseq())
-                .opt_s_qual(record.has_quality().then(|| record.squal()))
-                .s_header(record.sheader())
-                .x_seq(record.xseq())
-                .opt_x_qual(record.has_quality().then(|| record.xqual()))
-                .x_header(record.xheader())
-                .build()?
-        } else {
-            SequencingRecordBuilder::default()
-                .s_seq(record.sseq())
-                .opt_s_qual(record.has_quality().then(|| record.squal()))
-                .s_header(record.sheader())
-                .build()?
-        };
-        self.push(rec)
+        copy_record(&record, |rec| self.push(&rec))
     }
     fn on_batch_complete(&mut self) -> binseq::Result<()> {
         self.batch_complete()

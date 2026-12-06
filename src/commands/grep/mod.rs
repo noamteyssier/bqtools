@@ -69,7 +69,7 @@ fn run_pattern_count(
     reader: BinseqReader,
     range: std::ops::Range<usize>,
 ) -> Result<()> {
-    let patterns = load_patterns(args, reader.is_paired())?;
+    let patterns = load_patterns(args, reader.num_segments() > 1)?;
     let counter = PatternCounter::new(
         build_engine(args, &patterns, false)?,
         &patterns,
@@ -94,7 +94,7 @@ fn run_grep(
     range: std::ops::Range<usize>,
 ) -> Result<()> {
     let count = args.grep.count || args.grep.frac;
-    let patterns = load_patterns(args, reader.is_paired())?;
+    let patterns = load_patterns(args, reader.num_segments() > 1)?;
     // AND vs OR logic is only meaningful when combining 2+ patterns
     let and_logic = args.grep.and_logic() && patterns.len() > 1;
     let proc = FilterProcessor::new(
@@ -134,14 +134,15 @@ fn count_only_decode(args: &GrepCommand, reader: &mut BinseqReader) {
 pub fn run(args: &GrepCommand) -> Result<()> {
     args.grep.validate()?;
     let mut reader = args.input.reader()?;
+    crate::commands::utils::ensure_mates(&reader, "grep")?;
     let range = args.input.range(reader.num_records()?)?;
     count_only_decode(args, &mut reader);
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, range);
     }
     let format = args.output.format()?;
-    let writer = build_writer(&args.output, format, reader.is_paired())?;
-    let mate = if reader.is_paired() {
+    let writer = build_writer(&args.output, format, reader.num_segments())?;
+    let mate = if reader.num_segments() > 1 {
         Some(args.output.mate)
     } else {
         None

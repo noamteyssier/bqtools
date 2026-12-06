@@ -11,7 +11,7 @@ use processor::RevCompProcessor;
 
 pub fn run(args: &RevcompCommand) -> Result<()> {
     let reader = args.input.reader()?;
-    let mate = if !reader.is_paired() && args.mate != Mate::Both {
+    let mate = if reader.num_segments() < 2 && args.mate != Mate::Both {
         warn!("Ignoring `--mate/-M` flag as only single channel found in file");
         Mate::Both
     } else {

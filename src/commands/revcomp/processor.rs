@@ -7,9 +7,9 @@ use std::{
     },
 };
 
-use binseq::{BinseqRecord, BinseqWriter, ParallelProcessor, SequencingRecordBuilder};
+use binseq::{BinseqRecord, BinseqWriter, ParallelProcessor, SequencingSegment};
 
-use crate::cli::Mate;
+use crate::{cli::Mate, commands::utils::with_segments};
 
 /// Reverse complements a nucleotide sequence buffer in place.
 ///
@@ -92,33 +92,28 @@ impl<W: Write + Send> RevCompProcessor<W> {
 
 impl<W: Write + Send> ParallelProcessor for RevCompProcessor<W> {
     fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
-        let is_paired = record.is_paired();
         let has_quality = record.has_quality();
-        let rc_primary = matches!(self.mate, Mate::One | Mate::Both);
-        let rc_extended = is_paired && matches!(self.mate, Mate::Two | Mate::Both);
-
-        let (s_seq, s_qual) = orient(
-            record.sseq(),
-            has_quality.then(|| record.squal()),
-            rc_primary,
-        );
-        // an empty `x_seq` would mark the record as paired, so only set mate fields when paired
-        let (x_seq, x_qual) = orient(
-            record.xseq(),
-            (is_paired && has_quality).then(|| record.xqual()),
-            rc_extended,
-        );
-
-        let rec = SequencingRecordBuilder::default()
-            .s_seq(&s_seq)
-            .opt_s_qual(s_qual.as_deref())
-            .s_header(record.sheader())
-            .opt_x_seq(is_paired.then_some(&*x_seq))
-            .opt_x_qual(x_qual.as_deref())
-            .opt_x_header(is_paired.then(|| record.xheader()))
-            .build()?;
-
-        if self.t_writer.push(rec)? {
+        let oriented: Vec<_> = record
+            .segments()
+            .map(|seg| {
+                let rc = match self.mate {
+                    Mate::One => seg.index() == 0,
+                    Mate::Two => seg.index() == 1,
+                    Mate::Both => true,
+                };
+                orient(seg.seq(), has_quality.then(|| seg.qual()), rc)
+            })
+            .collect();
+        let seg = |i: usize| {
+            let (seq, qual) = &oriented[i];
+            SequencingSegment::new(seq)
+                .opt_qual(qual.as_deref())
+                .header(record.seg_header(i))
+        };
+        let pushed = with_segments(oriented.len(), seg, record.flag(), |rec| {
+            self.t_writer.push(rec)
+        })?;
+        if pushed {
             self.t_count += 1;
         }
         Ok(())

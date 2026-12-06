@@ -21,10 +21,10 @@ pub struct OutputFile {
     #[clap(short = 'o', long)]
     pub output: Option<String>,
 
-    /// Write paired output to `{PREFIX}_R1.{ext}` and `{PREFIX}_R2.{ext}`
+    /// Write each segment to its own file: `{PREFIX}_R1.{ext}`, `{PREFIX}_R2.{ext}`, ...
     ///
-    /// Only valid for paired input with `--mate both`; a `.gz`/`.zst` suffix is
-    /// added when compressing. Without it, paired records are interleaved.
+    /// Only valid for paired (or more) input with `--mate both`; a `.gz`/`.zst` suffix
+    /// is added when compressing. Without it, segments are interleaved.
     #[clap(short, long, conflicts_with = "output")]
     pub prefix: Option<String>,
 
@@ -94,33 +94,25 @@ impl OutputFile {
         clamp_threads(self.threads)
     }
 
-    pub fn as_paired_writer(
+    /// Opens `{PREFIX}_R1.{ext}` .. `{PREFIX}_R{n}.{ext}`, one per segment.
+    pub fn as_split_writers(
         &self,
         format: FileFormat,
-    ) -> Result<(Box<dyn Write + Send>, Box<dyn Write + Send>)> {
-        // Check for prefix
+        n: usize,
+    ) -> Result<Vec<Box<dyn Write + Send>>> {
         let prefix = self.prefix.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Output file format prefix is required for paired BINSEQ files")
         })?;
-
-        // Construct the output file names
         let compress = self.compress();
-        let name = |mate: &str| {
-            let base = format!("{prefix}_{mate}.{}", format.extension());
-            match compress.extension() {
-                Some(ext) => format!("{base}.{ext}"),
-                None => base,
-            }
-        };
-
-        // Open (and compress, if necessary) the output files
-        let open = |mate: &str| -> Result<Box<dyn Write + Send>> {
-            compress_passthrough(match_output(Some(name(mate)))?, compress, self.threads())
-        };
-        let r1 = open("R1")?;
-        let r2 = open("R2")?;
-
-        Ok((r1, r2))
+        (1..=n)
+            .map(|i| {
+                let mut name = format!("{prefix}_R{i}.{}", format.extension());
+                if let Some(ext) = compress.extension() {
+                    name = format!("{name}.{ext}");
+                }
+                compress_passthrough(match_output(Some(name))?, compress, self.threads())
+            })
+            .collect()
     }
 }
 
@@ -132,7 +124,7 @@ pub enum Mate {
     /// Extended (R2) mate only
     #[clap(name = "2")]
     Two,
-    /// Both mates
+    /// Both mates (every segment of records with more than two)
     #[default]
     Both,
 }

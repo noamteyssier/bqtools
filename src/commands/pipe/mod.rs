@@ -39,8 +39,9 @@ pub fn run(args: &PipeCommand) -> Result<()> {
         anyhow::bail!("`pipe` reads its input once per FIFO and needs a file, not a stream");
     }
     let reader = BinseqReader::new(args.input.path())?;
+    crate::commands::utils::ensure_mates(&reader, "pipe")?;
     let span = args.input.range(reader.num_records()?)?;
-    let paired = reader.is_paired();
+    let paired = reader.num_segments() > 1;
     let num_pipes = if paired {
         (args.num_pipes() / 2).max(1)
     } else {

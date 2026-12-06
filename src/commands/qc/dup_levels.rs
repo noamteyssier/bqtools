@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
@@ -273,9 +274,9 @@ impl SequenceDuplicationLevels {
         {
             return;
         }
-        self.counts.t[0].push(record.sseq());
-        if record.is_paired() {
-            self.counts.t[1].push(record.xseq());
+        self.counts.t[0].push(record.seg_seq(0));
+        if record.num_segments() > 1 {
+            self.counts.t[1].push(mate(record, BinseqRecord::seg_seq));
         }
     }
 

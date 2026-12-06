@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use std::{
     fs::File,
     io::{BufWriter, Write},
@@ -44,16 +45,18 @@ impl ParallelProcessor for PipeProcessor {
     fn process_record<R: binseq::BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
         let (header, seq, qual, len) = match self.pair {
             RecordPair::Unpaired | RecordPair::R1 => (
-                record.sheader(),
-                record.sseq(),
-                record.has_quality().then(|| record.squal()),
-                record.slen() as usize,
+                record.seg_header(0),
+                record.seg_seq(0),
+                record.has_quality().then(|| record.seg_qual(0)),
+                record.seg_len(0),
             ),
             RecordPair::R2 => (
-                record.xheader(),
-                record.xseq(),
-                record.has_quality().then(|| record.xqual()),
-                record.xlen() as usize,
+                mate(&record, binseq::BinseqRecord::seg_header),
+                mate(&record, binseq::BinseqRecord::seg_seq),
+                record
+                    .has_quality()
+                    .then(|| mate(&record, binseq::BinseqRecord::seg_qual)),
+                mate(&record, binseq::BinseqRecord::seg_seq).len(),
             ),
         };
         // handle missing quality if record has no quality

@@ -17,10 +17,8 @@ pub struct Decoder {
 
     /// Local count of records
     local_count: usize,
-    /// Quality buffer (primary)
-    squal: Vec<u8>,
-    /// Quality buffer (extended)
-    xqual: Vec<u8>,
+    /// Placeholder quality buffer
+    qual: Vec<u8>,
 
     /// Options
     format: FileFormat,
@@ -43,8 +41,7 @@ impl Decoder {
         Decoder {
             batch: Batch::new(&writer),
             local_count: 0,
-            squal: Vec::new(),
-            xqual: Vec::new(),
+            qual: Vec::new(),
             format,
             mate,
             sample,
@@ -107,37 +104,29 @@ impl ParallelProcessor for Decoder {
             }
         }
 
-        let sbuf = record.sseq();
-        let xbuf = record.xseq();
-
-        // decode sequences
-        let squal = if record.has_quality() {
-            record.squal()
-        } else {
-            fill_qual(&mut self.squal, sbuf.len())
-        };
-
-        let xqual = if record.is_paired() && record.has_quality() {
-            record.xqual()
-        } else {
-            fill_qual(&mut self.xqual, xbuf.len())
-        };
-
-        self.batch.push_pair(
-            self.mate,
-            SeqRead {
-                header: record.sheader(),
-                seq: sbuf,
-                qual: squal,
-            },
-            SeqRead {
-                header: record.xheader(),
-                seq: xbuf,
-                qual: xqual,
-            },
-            None,
-            self.format,
-        )?;
+        let has_quality = record.has_quality();
+        for seg in record.segments() {
+            let i = seg.index();
+            let selected = match self.mate {
+                Mate::Both => true,
+                Mate::One => i == 0,
+                Mate::Two => i == 1,
+            };
+            if !selected {
+                continue;
+            }
+            let qual = if has_quality {
+                seg.qual()
+            } else {
+                fill_qual(&mut self.qual, seg.len())
+            };
+            let read = SeqRead {
+                header: seg.header(),
+                seq: seg.seq(),
+                qual,
+            };
+            self.batch.push(i, read, None, self.format)?;
+        }
 
         self.local_count += 1;
         Ok(())

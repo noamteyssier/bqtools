@@ -19,7 +19,8 @@ pub const DEFAULT_QUAL_ABUNDANCE: QualAbundance = [0; 94];
 
 pub fn run(args: &QcCommand) -> Result<()> {
     let reader = args.input.reader()?;
-    let paired = reader.is_paired();
+    crate::commands::utils::ensure_mates(&reader, "qc")?;
+    let paired = reader.num_segments() > 1;
     let range = args.input.range(reader.num_records()?)?;
 
     let mut proc =

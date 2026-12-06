@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
@@ -152,8 +153,8 @@ impl Hist for BaseHistogram {
 pub struct PerBaseSequenceQuality(Pair<BaseHistogram>);
 impl PerBaseSequenceQuality {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.squal());
-        self.0.t[1].push(record.xqual());
+        self.0.t[0].push(record.seg_qual(0));
+        self.0.t[1].push(mate(record, BinseqRecord::seg_qual));
     }
 
     pub fn sync_final(&mut self) {

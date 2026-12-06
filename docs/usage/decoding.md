@@ -29,6 +29,8 @@ bqtools decode sample.cbq --prefix sample -f q -c g
 bqtools decode sample.cbq -o sample_R1.fastq.gz -m 1
 ```
 
+Records with more segments split into one file each: `{prefix}_R1`, `{prefix}_R2`, `{prefix}_R3`, ...
+
 ## Peek
 
 ```bash

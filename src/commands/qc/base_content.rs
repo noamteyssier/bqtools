@@ -1,3 +1,4 @@
+use crate::commands::utils::mate;
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
@@ -185,8 +186,8 @@ impl Hist for BaseContentHistogram {
 pub struct PerBaseSequenceContent(Pair<BaseContentHistogram>);
 impl PerBaseSequenceContent {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.sseq());
-        self.0.t[1].push(record.xseq());
+        self.0.t[0].push(record.seg_seq(0));
+        self.0.t[1].push(mate(record, BinseqRecord::seg_seq));
     }
 
     pub fn sync_final(&mut self) {

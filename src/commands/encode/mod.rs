@@ -35,38 +35,41 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
     let mode = args.output.mode();
     let config = args.output.options.into();
 
-    let (num_records, num_skipped) =
-        if !paired && matches!(args.input.format(), Some(FileFormat::Bam)) {
-            #[cfg(not(feature = "htslib"))]
-            {
-                bail!("Missing feature flag - htslib");
-            }
+    let (num_records, num_skipped) = if let Some(n) = args.input.segments {
+        trace!("launching {n}-segment encoding (fastx)");
+        let collection = args.input.build_multi_collection(n.into())?;
+        encode_collection(collection, opath.as_deref(), mode?, config)
+    } else if !paired && matches!(args.input.format(), Some(FileFormat::Bam)) {
+        #[cfg(not(feature = "htslib"))]
+        {
+            bail!("Missing feature flag - htslib");
+        }
 
-            #[cfg(feature = "htslib")]
-            {
-                let kind = if interleaved { "interleaved" } else { "single" };
-                trace!("launching {kind} encoding (htslib)");
-                encode_htslib(
-                    args.input.single_path()?,
-                    opath.as_deref(),
-                    mode?,
-                    config,
-                    interleaved,
-                )
-            }
+        #[cfg(feature = "htslib")]
+        {
+            let kind = if interleaved { "interleaved" } else { "single" };
+            trace!("launching {kind} encoding (htslib)");
+            encode_htslib(
+                args.input.single_path()?,
+                opath.as_deref(),
+                mode?,
+                config,
+                interleaved,
+            )
+        }
+    } else {
+        let collection = if paired {
+            trace!("launching paired encoding");
+            args.input.build_paired_collection()?
+        } else if interleaved {
+            trace!("launching interleaved encoding (fastx)");
+            args.input.build_interleaved_collection()?
         } else {
-            let collection = if paired {
-                trace!("launching paired encoding");
-                args.input.build_paired_collection()?
-            } else if interleaved {
-                trace!("launching interleaved encoding (fastx)");
-                args.input.build_interleaved_collection()?
-            } else {
-                trace!("launching single encoding (fastx)");
-                args.input.build_single_collection()?
-            };
-            encode_collection(collection, opath.as_deref(), mode?, config)
-        }?;
+            trace!("launching single encoding (fastx)");
+            args.input.build_single_collection()?
+        };
+        encode_collection(collection, opath.as_deref(), mode?, config)
+    }?;
 
     info!(
         "Wrote {num_records} records to: {}",
@@ -327,7 +330,7 @@ pub fn run(args: &EncodeCommand) -> Result<()> {
     } else if args.input.manifest.is_some() {
         trace!("launching encode-manifest");
         run_manifest(args)
-    } else if args.input.num_files() > 2 {
+    } else if args.input.num_files() > 2 && args.input.segments.is_none() {
         trace!("launching inline manifest");
         run_manifest_inline(args)
     } else {
@@ -462,6 +465,69 @@ mod tests {
                 "paired encode count wrong for {mode:?}"
             );
         }
+        Ok(())
+    }
+
+    /// `--segments 3` writes 3-segment CBQ records that decode back to the inputs and
+    /// survive cat/revcomp; mate-only commands refuse them.
+    #[test]
+    fn test_three_segment_roundtrip() -> Result<()> {
+        let inputs: Vec<_> = (0..3)
+            .map(|_| write_fastx().include_n(false).call())
+            .collect::<Result<_>>()?;
+        let paths: Vec<_> = inputs.iter().map(|f| f.path().to_str().unwrap()).collect();
+        let dir = tempfile::tempdir()?;
+        let cbq = dir.path().join("x.cbq");
+        let cbq_s = cbq.to_str().unwrap();
+
+        let mut args = vec!["encode"];
+        args.extend(&paths);
+        args.extend(["--segments", "3", "-o", cbq_s]);
+        super::run(&crate::cli::EncodeCommand::try_parse_from(args)?)?;
+        assert_eq!(binseq::BinseqReader::new(cbq_s)?.num_segments(), 3);
+        assert_eq!(count_binseq(&cbq)?, DEFAULT_NUM_RECORDS);
+
+        // more than one file needs `-o`
+        let mut args = vec!["encode"];
+        args.extend(&paths);
+        args.extend(["--segments", "3"]);
+        assert!(crate::cli::EncodeCommand::try_parse_from(args)?
+            .output_path()
+            .is_err());
+
+        let prefix = dir.path().join("out");
+        let prefix = prefix.to_str().unwrap();
+        crate::commands::decode::run(&crate::cli::DecodeCommand::try_parse_from([
+            "decode", cbq_s, "-p", prefix, "-f", "q",
+        ])?)?;
+        for (i, input) in paths.iter().enumerate() {
+            let out = std::fs::read(format!("{prefix}_R{}.fq", i + 1))?;
+            assert_eq!(out, std::fs::read(input)?, "segment {i} differs");
+        }
+
+        let cat = dir.path().join("cat.cbq");
+        crate::commands::cat::run(crate::cli::CatCommand::try_parse_from([
+            "cat",
+            cbq_s,
+            cbq_s,
+            "-o",
+            cat.to_str().unwrap(),
+        ])?)?;
+        assert_eq!(binseq::BinseqReader::new(&cat)?.num_segments(), 3);
+        assert_eq!(count_binseq(&cat)?, 2 * DEFAULT_NUM_RECORDS);
+
+        let rc = dir.path().join("rc.cbq");
+        crate::commands::revcomp::run(&crate::cli::RevcompCommand::try_parse_from([
+            "revcomp",
+            cbq_s,
+            "-o",
+            rc.to_str().unwrap(),
+        ])?)?;
+        assert_eq!(binseq::BinseqReader::new(&rc)?.num_segments(), 3);
+
+        let grep = crate::cli::GrepCommand::try_parse_from(["grep", cbq_s, "ACGT"])?;
+        let err = crate::commands::grep::run(&grep).unwrap_err();
+        assert!(err.to_string().contains("up to 2 segments"), "{err}");
         Ok(())
     }
 

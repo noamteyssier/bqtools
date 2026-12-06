@@ -40,6 +40,13 @@ pub struct InputFile {
     #[clap(short = 'I', long, conflicts_with = "paired")]
     pub interleaved: bool,
 
+    /// Number of segments (reads) per record, e.g. 3 for R1, R2 and an index read (max 8)
+    ///
+    /// Each group of N input files (in order) forms the records; with `-I`, each run of N
+    /// consecutive records of one input does. Needs CBQ output for more than 2 segments.
+    #[clap(long, value_parser = clap::value_parser!(u8).range(1..=8), conflicts_with_all = ["paired", "recursive", "manifest", "collate"])]
+    pub segments: Option<u8>,
+
     /// Encode all fasta/fastq files found under a single input directory
     ///
     /// Each file (or R1/R2 pair with `--paired`) is written next to its input
@@ -153,6 +160,23 @@ impl InputFile {
         Ok(fastx::Collection::new(
             self.build_readers_from_paths()?,
             fastx::CollectionType::Paired,
+        )?)
+    }
+
+    /// Builds an N-segment collection (`--segments`): N files per record, or N consecutive
+    /// records of one input with `-I`.
+    pub fn build_multi_collection(&self, arity: usize) -> Result<fastx::Collection<BoxedReader>> {
+        if self.interleaved {
+            return self.build_collection_with_optional_stdin(
+                fastx::CollectionType::InterleavedMulti { arity },
+            );
+        }
+        if self.input.is_empty() {
+            bail!("Cannot read {arity} segments per record from stdin without `-I`");
+        }
+        Ok(fastx::Collection::new(
+            self.build_readers_from_paths()?,
+            fastx::CollectionType::Multi { arity },
         )?)
     }
 

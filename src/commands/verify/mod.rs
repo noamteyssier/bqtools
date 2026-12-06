@@ -66,7 +66,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         span: args.span,
     };
     let reader = input.reader()?;
-    if args.opts.mate == Mate::Two && !reader.is_paired() {
+    if args.opts.mate == Mate::Two && reader.num_segments() < 2 {
         bail!(
             "`--mate/-M 2` was requested but `{path}` is single-channel (no extended/mate-2 \
              sequence); the checksum would be computed over no fields"
