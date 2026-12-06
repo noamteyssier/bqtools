@@ -22,12 +22,8 @@ pub fn run(args: &QcCommand) -> Result<()> {
     let paired = reader.is_paired();
     let range = args.input.range(reader.num_records()?)?;
 
-    let mut proc = proc::QcProcessor::new(
-        &args.qc,
-        range.start,
-        args.input.path().to_string(),
-        paired,
-    )?;
+    let mut proc =
+        proc::QcProcessor::new(&args.qc, range.start, args.input.path().to_string(), paired)?;
 
     trace!("Processing span: {}..{}", range.start, range.end);
     crate::commands::utils::process(reader, proc.clone(), args.qc.threads, range)?;

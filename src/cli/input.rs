@@ -253,7 +253,13 @@ impl InputBinseq {
         match (num_records, self.span) {
             (Some(n), span) => span.map_or(Ok(0..n), |span| span.get_range(n)),
             (None, None) => Ok(0..usize::MAX),
-            (None, Some(Span { start, end: Some(end) })) => Ok(start.unwrap_or(0)..end),
+            (
+                None,
+                Some(Span {
+                    start,
+                    end: Some(end),
+                }),
+            ) => Ok(start.unwrap_or(0)..end),
             (None, Some(_)) => bail!("`--span` on a stream needs an end (e.g. `..1000`)"),
         }
     }

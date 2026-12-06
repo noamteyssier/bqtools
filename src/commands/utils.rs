@@ -117,7 +117,9 @@ fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Resu
         return Ok(()); // only the quality codec is trialled
     }
     let reader = BinseqReader::new(path)?;
-    let n = reader.num_records()?.map_or(CODEC_SAMPLE_SIZE, |n| n.min(CODEC_SAMPLE_SIZE));
+    let n = reader
+        .num_records()?
+        .map_or(CODEC_SAMPLE_SIZE, |n| n.min(CODEC_SAMPLE_SIZE));
     let sample = OwnedRecords::default();
     reader.process_parallel_range(sample.clone(), 1, 0..n)?;
     for [sseq, squal, sheader, xseq, xqual, xheader] in sample.0.lock().unwrap().iter() {
