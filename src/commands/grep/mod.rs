@@ -17,7 +17,7 @@ use crate::{
 };
 
 use anyhow::{bail, Result};
-use binseq::prelude::*;
+use binseq::{cbq, prelude::*};
 
 fn load_patterns(args: &GrepCommand, paired: bool) -> Result<PatternSets> {
     let mut patterns = PatternSets {
@@ -119,10 +119,23 @@ fn run_grep(
     Ok(())
 }
 
+/// Count modes never write records, so a CBQ reader only needs the column searched.
+fn count_only_decode(args: &GrepCommand, reader: &mut BinseqReader) {
+    if args.grep.count || args.grep.frac || args.grep.pattern_count {
+        let searched = if args.grep.header {
+            cbq::Attribute::Headers
+        } else {
+            cbq::Attribute::Seq
+        };
+        reader.set_decode(cbq::AttributeSet::new(&[searched]));
+    }
+}
+
 pub fn run(args: &GrepCommand) -> Result<()> {
     args.grep.validate()?;
-    let reader = args.input.reader()?;
+    let mut reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
+    count_only_decode(args, &mut reader);
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, range);
     }
