@@ -1,4 +1,3 @@
-use crate::commands::utils::mate;
 use anyhow::Result;
 use binseq::BinseqRecord;
 use serde::Serialize;
@@ -6,7 +5,7 @@ use serde_json::{json, Value};
 use std::{io::Write, path::Path};
 
 use super::{
-    report::{add_assign, stats, table, write_tsv, Hist, Pair},
+    report::{add_assign, stats, table, write_tsv, Hist, PerSegment},
     QualAbundance, DEFAULT_QUAL_ABUNDANCE, PHRED_OFFSET,
 };
 
@@ -89,11 +88,10 @@ impl Hist for QualHistogram {
 }
 
 #[derive(Default, Clone)]
-pub struct PerSequenceQuality(Pair<QualHistogram>);
+pub struct PerSequenceQuality(PerSegment<QualHistogram>);
 impl PerSequenceQuality {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.seg_qual(0));
-        self.0.t[1].push(mate(record, BinseqRecord::seg_qual));
+        self.0.push(record, |h, seg| h.push(seg.qual()));
     }
 
     pub fn sync_final(&mut self) {

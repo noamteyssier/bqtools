@@ -36,7 +36,7 @@ pub struct QcProcessor {
     /// Records this thread has seen, added to `num_records` when it completes.
     local_records: usize,
     num_records: Arc<AtomicUsize>,
-    paired: bool,
+    num_segments: usize,
     json: bool,
 }
 impl QcProcessor {
@@ -45,7 +45,7 @@ impl QcProcessor {
         opts: &QcOptions,
         span_start: usize,
         input_path: String,
-        paired: bool,
+        num_segments: usize,
     ) -> Result<Self> {
         let mut modules = Vec::default();
         trace!("Loading QC modules...");
@@ -82,7 +82,7 @@ impl QcProcessor {
             input_path,
             local_records: 0,
             num_records: Arc::default(),
-            paired,
+            num_segments,
             json: opts.json,
         })
     }
@@ -113,7 +113,7 @@ impl QcProcessor {
         let report = serde_json::json!({
             "input": self.input_path,
             "reads": self.num_records.load(Ordering::Relaxed),
-            "paired": self.paired,
+            "segments": self.num_segments,
             "modules": modules,
         });
         let handle = match_output(Some(self.outdir.join("summary.json")))?;
@@ -139,7 +139,7 @@ impl QcProcessor {
                         "Reads".into(),
                         self.num_records.load(Ordering::Relaxed).to_string(),
                     ],
-                    vec!["Paired".into(), self.paired.to_string()],
+                    vec!["Segments".into(), self.num_segments.to_string()],
                 ],
             )
         )?;

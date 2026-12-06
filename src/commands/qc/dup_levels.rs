@@ -1,4 +1,3 @@
-use crate::commands::utils::mate;
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
@@ -8,7 +7,7 @@ use log::trace;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::report::{dual_section, pct, sides_json, table, write_tsv, Hist, Pair};
+use super::report::{pct, segments_json, segments_section, table, write_tsv, Hist, PerSegment};
 use crate::{cli::QcOptions, commands::match_output};
 
 /// FastQC-style duplication level buckets: exact counts 1-9, then cumulative
@@ -249,7 +248,7 @@ pub struct SequenceDuplicationLevels {
     /// Minimum percentage of sampled reads a sequence must represent to be
     /// flagged as overrepresented.
     overrepresented_threshold: f64,
-    counts: Pair<DuplicationCounter>,
+    counts: PerSegment<DuplicationCounter>,
 }
 impl SequenceDuplicationLevels {
     /// Both `emit_levels` and `emit_overrepresented` read from the same
@@ -262,7 +261,7 @@ impl SequenceDuplicationLevels {
             emit_levels: !opts.skip_dup_levels,
             emit_overrepresented: !opts.skip_overrepresented,
             overrepresented_threshold: opts.overrepresented_threshold,
-            counts: Pair::default(),
+            counts: PerSegment::default(),
         }
     }
 }
@@ -274,10 +273,7 @@ impl SequenceDuplicationLevels {
         {
             return;
         }
-        self.counts.t[0].push(record.seg_seq(0));
-        if record.num_segments() > 1 {
-            self.counts.t[1].push(mate(record, BinseqRecord::seg_seq));
-        }
+        self.counts.push(record, |h, seg| h.push(seg.seq()));
     }
 
     pub fn sync_final(&mut self) {
@@ -316,7 +312,7 @@ impl SequenceDuplicationLevels {
             out.insert("levels".into(), self.counts.json());
         }
         if self.emit_overrepresented {
-            let (p, x) = self.counts.map(|c| {
+            let per_segment = self.counts.map(|c| {
                 let rows: Vec<Value> = c
                     .overrepresented(self.overrepresented_threshold)
                     .into_iter()
@@ -326,7 +322,7 @@ impl SequenceDuplicationLevels {
                     .collect();
                 (!rows.is_empty()).then(|| Value::from(rows))
             });
-            out.insert("overrepresented".into(), sides_json(p, x));
+            out.insert("overrepresented".into(), segments_json(per_segment));
         }
         out.retain(|_, v| !v.is_null());
         if out.is_empty() {
@@ -344,10 +340,10 @@ impl SequenceDuplicationLevels {
         }
 
         if self.emit_overrepresented {
-            let (primary, extended) = self
+            let tables = self
                 .counts
                 .map(|c| c.overrepresented_table(self.overrepresented_threshold));
-            let section = dual_section("Overrepresented Sequences", primary, extended);
+            let section = segments_section("Overrepresented Sequences", tables);
             if !section.is_empty() {
                 if !out.is_empty() {
                     out.push('\n');

@@ -61,7 +61,7 @@ bqtools verify sample.cbq -M 1
 
 ## qc
 
-FastQC-style modules. Writes `summary.md` plus one TSV per module and mate (`base_quality_R1.tsv`, `gc_content_R2.tsv`, ...) to `-o`. Single-end input only gets `_R1` files; `overrepresented_sequences_*.tsv` is only written if a sequence passes the threshold.
+FastQC-style modules. Writes `summary.md` plus one TSV per module and segment (`base_quality_R1.tsv`, `gc_content_R2.tsv`, `gc_content_R3.tsv` for an index read, ...) to `-o`. Single-end input only gets `_R1` files; `overrepresented_sequences_*.tsv` is only written if a sequence passes the threshold.
 
 ```bash
 # all modules into ./qc

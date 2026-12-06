@@ -10,7 +10,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
 - `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
 - `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
-- cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment (`-r`/`-R` stay on R1/R2) and `grep` writes every segment. `qc` and `pipe` work on mates and refuse files with more than two segments
+- cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment (`-r`/`-R` stay on R1/R2) and `grep` writes every segment. `qc` reports every segment (`_R3` files, ...). `pipe` works on mates and refuses files with more than two segments
 - `info` on cbq shows the segment count and the file's metadata section
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 
@@ -19,6 +19,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - `cat`, `sample`, `split` and `revcomp` write cbq with default codec settings, not the input's compression level
 - `info --json` no longer has `compression_level` for cbq (it is per column now; see `columns[].codecs`); `paired` is replaced by `segments`, and `metadata` lists the key-value pairs
+- `qc` summary and `--json` show the segment count (`segments`) instead of `paired`
 - writing bq and vbq is deprecated (binseq 0.12) and logs a warning; reading them stays supported
 
 ### Fixes

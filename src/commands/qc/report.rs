@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::Result;
+use binseq::{BinseqRecord, Segment};
 use serde::Serialize;
 
 use crate::commands::match_output;
@@ -61,7 +62,7 @@ pub fn stats(counts: &[usize]) -> (usize, f64, usize, usize) {
     (total, sum as f64 / total as f64, median, mode)
 }
 
-/// A per-side (R1 or R2) accumulator merged across threads.
+/// A per-segment (R1, R2, ...) accumulator merged across threads.
 pub trait Hist: Default {
     fn is_empty(&self) -> bool;
     /// Merges `other` into `self`, zeroing `other`.
@@ -72,42 +73,62 @@ pub trait Hist: Default {
     fn json(&self) -> Option<serde_json::Value>;
 }
 
-/// Thread-local (`t`) and shared (`g`) accumulators for the primary (R1) and
-/// extended (R2) reads. Cloning shares `g` and starts with fresh `t`.
-#[derive(Default)]
-pub struct Pair<H> {
-    pub t: [H; 2],
-    g: Arc<Mutex<[H; 2]>>,
+/// `R1`, `R2`, ... for segment `i`.
+fn label(i: usize) -> String {
+    format!("R{}", i + 1)
 }
-impl<H: Hist> Clone for Pair<H> {
+
+/// Thread-local (`t`) and shared (`g`) accumulators, one per segment of the
+/// records (R1, R2, an index read, ...). Cloning shares `g` and starts with
+/// fresh `t`.
+#[derive(Default)]
+pub struct PerSegment<H> {
+    t: Vec<H>,
+    g: Arc<Mutex<Vec<H>>>,
+}
+impl<H: Hist> Clone for PerSegment<H> {
     fn clone(&self) -> Self {
         Self {
-            t: Default::default(),
+            t: Vec::new(),
             g: Arc::clone(&self.g),
         }
     }
 }
-impl<H: Hist> Pair<H> {
+impl<H: Hist> PerSegment<H> {
+    /// Feeds every segment of `record` to its accumulator with `f`.
+    pub fn push<R: BinseqRecord>(&mut self, record: &R, mut f: impl FnMut(&mut H, Segment<'_, R>)) {
+        let n = record.num_segments();
+        if self.t.len() < n {
+            self.t.resize_with(n, H::default);
+        }
+        for (h, seg) in self.t.iter_mut().zip(record.segments()) {
+            f(h, seg);
+        }
+    }
+
     /// Merges this thread's accumulators into the shared ones.
     pub fn sync_final(&mut self) {
         let mut g = self.g.lock().unwrap();
+        if g.len() < self.t.len() {
+            g.resize_with(self.t.len(), H::default);
+        }
         for (g, t) in g.iter_mut().zip(&mut self.t) {
             g.ingest(t);
         }
     }
 
-    /// Runs `f` on each non-empty side with its `R1`/`R2` label.
+    /// Runs `f` on each non-empty segment with its `R1`/`R2`/... label.
     pub fn each(&self, mut f: impl FnMut(&H, &str) -> Result<()>) -> Result<()> {
         let g = self.g.lock().unwrap();
-        for (h, side) in g.iter().zip(["R1", "R2"]) {
+        for (i, h) in g.iter().enumerate() {
             if !h.is_empty() {
-                f(h, side)?;
+                f(h, &label(i))?;
             }
         }
         Ok(())
     }
 
-    /// Writes `{stem}_R1.tsv` and `{stem}_R2.tsv` into `outdir` for each non-empty side.
+    /// Writes `{stem}_R1.tsv`, `{stem}_R2.tsv`, ... into `outdir` for each non-empty segment.
     pub fn write(&self, outdir: &Path, stem: &str) -> Result<()> {
         self.each(|h, side| {
             let mut handle = match_output(Some(outdir.join(format!("{stem}_{side}.tsv"))))?;
@@ -115,32 +136,27 @@ impl<H: Hist> Pair<H> {
         })
     }
 
-    /// Maps `f` over the shared primary and extended accumulators.
-    pub fn map<T>(&self, f: impl Fn(&H) -> T) -> (T, T) {
-        let g = self.g.lock().unwrap();
-        (f(&g[0]), f(&g[1]))
+    /// Maps `f` over the shared accumulators, one value per segment.
+    pub fn map<T>(&self, f: impl Fn(&H) -> T) -> Vec<T> {
+        self.g.lock().unwrap().iter().map(f).collect()
     }
 
-    /// `{"R1": …, "R2": …}` for each side with a JSON value; `Null` if neither has one.
+    /// `{"R1": …, "R2": …}` for each segment with a JSON value; `Null` if none has one.
     pub fn json(&self) -> serde_json::Value {
-        let (primary, extended) = self.map(H::json);
-        sides_json(primary, extended)
+        segments_json(self.map(H::json))
     }
 
     pub fn summarize(&self, title: &str) -> String {
-        let (primary, extended) = self.map(H::summary_table);
-        dual_section(title, primary, extended)
+        segments_section(title, self.map(H::summary_table))
     }
 }
 
-/// Combines per-side values into `{"R1": …, "R2": …}`; `Null` if both are `None`.
-pub fn sides_json(
-    primary: Option<serde_json::Value>,
-    extended: Option<serde_json::Value>,
-) -> serde_json::Value {
-    let map: serde_json::Map<_, _> = [("R1", primary), ("R2", extended)]
+/// Combines per-segment values into `{"R1": …, "R2": …}`; `Null` if all are `None`.
+pub fn segments_json(values: Vec<Option<serde_json::Value>>) -> serde_json::Value {
+    let map: serde_json::Map<_, _> = values
         .into_iter()
-        .filter_map(|(k, v)| v.map(|v| (k.to_string(), v)))
+        .enumerate()
+        .filter_map(|(i, v)| v.map(|v| (label(i), v)))
         .collect();
     if map.is_empty() {
         serde_json::Value::Null
@@ -171,28 +187,23 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) -> String {
     out
 }
 
-/// Wraps a module's already-rendered primary/extended (R1/R2) summary
-/// bodies under one heading. `None` means that side had no data to report
-/// (e.g. `extended` is always `None` for single-end input). Returns an empty
-/// string if both sides are `None`, so callers can splice the result in
-/// unconditionally.
-pub fn dual_section(title: &str, primary: Option<String>, extended: Option<String>) -> String {
-    if primary.is_none() && extended.is_none() {
-        return String::new();
-    }
-
-    let split = primary.is_some() && extended.is_some();
-    let mut out = format!("## {title}\n\n");
-    if let Some(body) = primary {
-        if split {
-            out.push_str("### R1\n\n");
+/// Wraps a module's already-rendered per-segment summary bodies under one
+/// heading. `None` means that segment had no data to report. Sub-headings
+/// (`### R1`, `### R2`, ...) are only added when more than one segment has a
+/// body. Returns an empty string if none has, so callers can splice the result
+/// in unconditionally.
+pub fn segments_section(title: &str, bodies: Vec<Option<String>>) -> String {
+    let split = bodies.iter().flatten().count() > 1;
+    let mut out = String::new();
+    for (i, body) in bodies.into_iter().enumerate() {
+        let Some(body) = body else { continue };
+        if out.is_empty() {
+            out = format!("## {title}\n\n");
         }
-        out.push_str(&body);
-        out.push('\n');
-    }
-    if let Some(body) = extended {
         if split {
-            out.push_str("### R2\n\n");
+            out.push_str("### ");
+            out.push_str(&label(i));
+            out.push_str("\n\n");
         }
         out.push_str(&body);
         out.push('\n');
@@ -222,13 +233,13 @@ mod tests {
     }
 
     #[test]
-    fn dual_section_with_neither_side_is_empty() {
-        assert_eq!(dual_section("Title", None, None), "");
+    fn segments_section_with_neither_side_is_empty() {
+        assert_eq!(segments_section("Title", vec![None, None]), "");
     }
 
     #[test]
-    fn dual_section_primary_only_has_no_r1_r2_headings() {
-        let out = dual_section("Title", Some("body\n".to_string()), None);
+    fn segments_section_primary_only_has_no_r1_r2_headings() {
+        let out = segments_section("Title", vec![Some("body\n".to_string()), None]);
         assert!(out.contains("## Title"));
         assert!(out.contains("body"));
         assert!(!out.contains("### R1"));
@@ -236,8 +247,8 @@ mod tests {
     }
 
     #[test]
-    fn dual_section_extended_only_has_no_r1_r2_headings() {
-        let out = dual_section("Title", None, Some("body\n".to_string()));
+    fn segments_section_extended_only_has_no_r1_r2_headings() {
+        let out = segments_section("Title", vec![None, Some("body\n".to_string())]);
         assert!(out.contains("## Title"));
         assert!(out.contains("body"));
         assert!(!out.contains("### R1"));
@@ -245,11 +256,13 @@ mod tests {
     }
 
     #[test]
-    fn dual_section_both_sides_split_r1_before_r2() {
-        let out = dual_section(
+    fn segments_section_both_sides_split_r1_before_r2() {
+        let out = segments_section(
             "Title",
-            Some("primary body\n".to_string()),
-            Some("extended body\n".to_string()),
+            vec![
+                Some("primary body\n".to_string()),
+                Some("extended body\n".to_string()),
+            ],
         );
         assert!(out.contains("primary body"));
         assert!(out.contains("extended body"));
