@@ -23,6 +23,9 @@ pub struct OutputFile {
 
     /// Write each segment to its own file: `{PREFIX}_R1.{ext}`, `{PREFIX}_R2.{ext}`, ...
     ///
+    /// Files whose `segments` metadata entry names each segment (e.g.
+    /// `segments=R1,R2,I1`, see `encode --meta`) use those names instead.
+    ///
     /// Only valid for paired (or more) input with `--mate both`; a `.gz`/`.zst` suffix
     /// is added when compressing. Without it, segments are interleaved.
     #[clap(short, long, conflicts_with = "output")]
@@ -94,19 +97,20 @@ impl OutputFile {
         clamp_threads(self.threads)
     }
 
-    /// Opens `{PREFIX}_R1.{ext}` .. `{PREFIX}_R{n}.{ext}`, one per segment.
+    /// Opens `{PREFIX}_{label}.{ext}` for each segment label (e.g. `R1`, `R2`, `I1`).
     pub fn as_split_writers(
         &self,
         format: FileFormat,
-        n: usize,
+        labels: &[String],
     ) -> Result<Vec<Box<dyn Write + Send>>> {
         let prefix = self.prefix.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Output file format prefix is required for paired BINSEQ files")
         })?;
         let compress = self.compress();
-        (1..=n)
-            .map(|i| {
-                let mut name = format!("{prefix}_R{i}.{}", format.extension());
+        labels
+            .iter()
+            .map(|label| {
+                let mut name = format!("{prefix}_{label}.{}", format.extension());
                 if let Some(ext) = compress.extension() {
                     name = format!("{name}.{ext}");
                 }

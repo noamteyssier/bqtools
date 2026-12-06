@@ -482,7 +482,14 @@ mod tests {
 
         let mut args = vec!["encode"];
         args.extend(&paths);
-        args.extend(["--segments", "3", "-o", cbq_s]);
+        args.extend([
+            "--segments",
+            "3",
+            "--meta",
+            "segments=R1,R2,I1",
+            "-o",
+            cbq_s,
+        ]);
         super::run(&crate::cli::EncodeCommand::try_parse_from(args)?)?;
         assert_eq!(binseq::BinseqReader::new(cbq_s)?.num_segments(), 3);
         assert_eq!(count_binseq(&cbq)?, DEFAULT_NUM_RECORDS);
@@ -500,9 +507,10 @@ mod tests {
         crate::commands::decode::run(&crate::cli::DecodeCommand::try_parse_from([
             "decode", cbq_s, "-p", prefix, "-f", "q",
         ])?)?;
-        for (i, input) in paths.iter().enumerate() {
-            let out = std::fs::read(format!("{prefix}_R{}.fq", i + 1))?;
-            assert_eq!(out, std::fs::read(input)?, "segment {i} differs");
+        // `--prefix` names the files after the `segments` metadata entry
+        for (name, input) in ["R1", "R2", "I1"].iter().zip(&paths) {
+            let out = std::fs::read(format!("{prefix}_{name}.fq"))?;
+            assert_eq!(out, std::fs::read(input)?, "segment {name} differs");
         }
 
         let cat = dir.path().join("cat.cbq");

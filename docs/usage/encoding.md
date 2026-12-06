@@ -30,7 +30,7 @@ Every command handles any number of segments.
 
 ## Metadata
 
-[`--meta`](../commands/encode.md#encode--metadata) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them.
+[`--meta`](../commands/encode.md#encode--metadata) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them. The `segments` key names the segments, comma-separated in order: `decode --prefix` and `grep --prefix` use those names for their files.
 
 ```bash
 bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 \

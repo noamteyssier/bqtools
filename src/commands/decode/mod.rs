@@ -6,14 +6,19 @@ pub use decode_binseq::{Decoder, Sample};
 pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 
 use anyhow::{bail, Result};
+use binseq::BinseqReader;
+
+use crate::commands::utils::segment_labels;
 use log::{info, warn};
 
-/// A writer for records of `num_segments` segments: one file per segment with `--prefix`.
+/// A writer for the records of `reader`: one file per segment with `--prefix`, named
+/// after [`segment_labels`].
 pub fn build_writer(
     args: &OutputFile,
     format: FileFormat,
-    num_segments: usize,
+    reader: &BinseqReader,
 ) -> Result<SplitWriter> {
+    let num_segments = reader.num_segments();
     if args.prefix.is_some() {
         if num_segments < 2 {
             bail!("Cannot split single-segment records into separate files");
@@ -21,9 +26,8 @@ pub fn build_writer(
         if args.mate != Mate::Both {
             bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate 1|2`");
         }
-        Ok(SplitWriter::Split(
-            args.as_split_writers(format, num_segments)?,
-        ))
+        let labels = segment_labels(reader);
+        Ok(SplitWriter::Split(args.as_split_writers(format, &labels)?))
     } else {
         if num_segments < 2 && args.mate != Mate::Both {
             warn!("Ignoring `--mate/-m` flag as only single channel found in file");
@@ -45,7 +49,7 @@ pub fn run_with(
     let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
     let format = output.format()?;
-    let writer = build_writer(output, format, reader.num_segments())?;
+    let writer = build_writer(output, format, &reader)?;
     let mate = if reader.num_segments() > 1 {
         output.mate
     } else {

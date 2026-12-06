@@ -140,7 +140,7 @@ pub fn run(args: &GrepCommand) -> Result<()> {
         return run_pattern_count(args, reader, range);
     }
     let format = args.output.format()?;
-    let writer = build_writer(&args.output, format, reader.num_segments())?;
+    let writer = build_writer(&args.output, format, &reader)?;
     let mate = if reader.num_segments() > 1 {
         Some(args.output.mate)
     } else {

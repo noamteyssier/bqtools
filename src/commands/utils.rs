@@ -190,6 +190,35 @@ pub fn with_slices<'a, T>(
     }
 }
 
+/// Metadata key naming a file's segments, comma-separated in order (e.g. `R1,R2,I1`).
+pub const SEGMENTS_KEY: &str = "segments";
+
+/// Names of the segments of `reader`'s records, for output file names: the
+/// [`SEGMENTS_KEY`] metadata entry when it is valid, else `R1`..`RN`.
+pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
+    let n = reader.num_segments();
+    let entry = reader.metadata().and_then(|m| m.get(SEGMENTS_KEY));
+    entry
+        .and_then(|value| {
+            let names = parse_segment_names(value, n);
+            if names.is_none() {
+                warn!("Ignoring `{SEGMENTS_KEY}={value}` metadata: expected {n} unique comma-separated names usable in file names");
+            }
+            names
+        })
+        .unwrap_or_else(|| (1..=n).map(|i| format!("R{i}")).collect())
+}
+
+/// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
+/// file-name part (no path separators, not `.`/`..`).
+fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
+    let names: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
+    let usable =
+        |s: &String| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);
+    let unique = names.iter().collect::<std::collections::HashSet<_>>().len() == names.len();
+    (names.len() == n && unique && names.iter().all(usable)).then_some(names)
+}
+
 /// Calls `f` with a record of the `n` segments `seg(0..n)`, held inline when they fit.
 pub fn with_segments<'a, T>(
     n: usize,
@@ -293,4 +322,21 @@ pub fn build_fuzzy_searcher(
     let searcher = Searcher::new_fwd().with_max_n_frac(frac);
     let encoded = (!patterns.is_empty()).then(|| searcher.encode_patterns(patterns));
     Ok((searcher, encoded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_segment_names;
+
+    #[test]
+    fn segment_names_need_one_unique_file_name_per_segment() {
+        let names = |v, n| parse_segment_names(v, n);
+        assert_eq!(names("R1, R2,I1", 3).unwrap(), ["R1", "R2", "I1"]);
+        assert!(names("R1,R2", 3).is_none(), "too few");
+        assert!(names("R1,R2,I1,I2", 3).is_none(), "too many");
+        assert!(names("R1,R1", 2).is_none(), "repeated");
+        assert!(names("R1,", 2).is_none(), "empty");
+        assert!(names("R1,../x", 2).is_none(), "path");
+        assert!(names("R1,..", 2).is_none(), "parent dir");
+    }
 }
