@@ -118,13 +118,12 @@ dependencies = [
 [[package]]
 name = "binseq"
 version = "0.12.0"
-source = "git+https://github.com/noamteyssier/binseq?branch=dev-0.12.0#fe04679f3fccfc1b474015efaca80d54fbac2a5e"
+source = "git+https://github.com/noamteyssier/binseq?branch=dev-0.12.0#6b924feefe69ad0612a821ad71af1febef6ecc54"
 dependencies = [
  "anyhow",
  "bitnuc 0.4.1",
  "bitnuc 0.5.7",
  "bytemuck",
- "itoa",
  "memmap2",
  "phrase-codec",
  "rand",

@@ -296,9 +296,9 @@ pub struct OutputBinseqOptions {
 
     /// Codec for cbq headers
     ///
-    /// `nametok` tokenizes read names (Illumina-style names shrink ~4x) but decodes
-    /// slower than zstd.
-    #[clap(long, value_enum, default_value = "zstd")]
+    /// `auto` uses zstd, or stores headers raw when zstd barely shrinks them. `nametok`
+    /// tokenizes read names (Illumina-style names shrink ~4x) but decodes slower than zstd.
+    #[clap(long, value_enum, default_value = "auto")]
     pub header_codec: HeaderCodec,
 
     /// Archive mode
@@ -364,12 +364,14 @@ impl From<QualityCodec> for CodecPolicy {
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
 pub enum HeaderCodec {
+    Auto,
     Zstd,
     Nametok,
 }
 impl From<HeaderCodec> for CodecPolicy {
     fn from(value: HeaderCodec) -> Self {
         match value {
+            HeaderCodec::Auto => CodecPolicy::Auto,
             HeaderCodec::Zstd => CodecPolicy::Fixed(Codec::Zstd),
             HeaderCodec::Nametok => CodecPolicy::Fixed(Codec::NameTok),
         }

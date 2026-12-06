@@ -9,7 +9,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` on cbq shows a composition table: codec(s), stored and decoded size, compression ratio and share of the file for each attribute, plus overhead; `--json` adds `columns`, `file_size`, `other_bytes`, `overhead_bytes`, `writer` and `unknown_attributes`
 - `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
 - `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
-- `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec zstd|nametok` choose cbq column codecs
+- `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
 
 ### Changes
 

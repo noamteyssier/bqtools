@@ -75,7 +75,7 @@ bqtools encode genome.fa -o genome.vbq -A
 
 ## CBQ codecs
 
-Each cbq column is compressed with its own codec. By default sequences and headers use zstd at [`-l`](../commands/encode.md#encode--level), and quality scores use whichever of zstd and the phrase codec is smaller on the start of the input. That choice is made once, so every block uses the same codec.
+Each cbq column is compressed with its own codec. By default sequences and headers use zstd at [`-l`](../commands/encode.md#encode--level), or are stored raw when zstd saves less than 8% (typical for short-read sequence, which then decodes faster), and quality scores use whichever of zstd and the phrase codec is smaller on the start of the input. That choice is made once, so every block uses the same codec.
 
 ```bash
 # tokenize read names: Illumina-style headers shrink ~4x, decode a little slower
