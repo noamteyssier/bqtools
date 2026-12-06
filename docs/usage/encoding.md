@@ -73,6 +73,20 @@ bqtools encode genome.fa -o genome.vbq -A
 !!! tip
     Genomes have few, long records. A small [`-b`](../commands/encode.md#encode--batch-size) (e.g. `-b 2`) spreads them across threads.
 
+## CBQ codecs
+
+Each cbq column is compressed with its own codec. By default sequences and headers use zstd at [`-l`](../commands/encode.md#encode--level), and quality scores use whichever of zstd and the phrase codec is smaller on the start of the input. That choice is made once, so every block uses the same codec.
+
+```bash
+# tokenize read names: Illumina-style headers shrink ~4x, decode a little slower
+bqtools encode reads.fastq -o reads.cbq --header-codec nametok
+
+# force a quality codec: auto (default), zstd, phrase, or trie (faster decode)
+bqtools encode reads.fastq -o reads.cbq --quality-codec trie
+```
+
+Commands that write cbq from cbq (`cat`, `sample`, `split`, `revcomp`) use these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
+
 ## Many files
 
 More than two inputs are each encoded to their own output, in parallel.

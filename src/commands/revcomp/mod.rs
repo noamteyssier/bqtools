@@ -20,7 +20,7 @@ pub fn run(args: &RevcompCommand) -> Result<()> {
     };
 
     let range = args.input.range(reader.num_records()?)?;
-    let builder = builder_from_reader(&reader);
+    let builder = builder_from_reader(&reader, args.input.path())?;
     let ohandle = args.output.as_writer(args.input.mode()?)?;
     let writer = builder.build(ohandle)?;
     let mut processor = RevCompProcessor::new(writer, mate)?;

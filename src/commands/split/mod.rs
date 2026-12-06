@@ -66,7 +66,7 @@ pub fn run(args: &SplitCommand) -> Result<()> {
     let reader = BinseqReader::new(args.input.path())?;
     let range = args.input.range(reader.num_records()?)?;
     let splitter = build_splitter(args, reader.is_paired())?;
-    let builder = builder_from_reader(&reader);
+    let builder = builder_from_reader(&reader, args.input.path())?;
     std::fs::create_dir_all(&args.split.basepath)?;
     let mut proc = SplitProcessor::new(splitter, &builder, args)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;

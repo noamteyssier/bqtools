@@ -2,13 +2,17 @@ use std::{
     fs::File,
     io::{self, BufWriter, Write},
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 #[cfg(feature = "fuzzy")]
 use anyhow::bail;
 use anyhow::Result;
-use binseq::{BinseqReader, BinseqWriterBuilder};
+use binseq::{
+    cbq, write::Format, BinseqReader, BinseqRecord, BinseqWriter, BinseqWriterBuilder,
+    SequencingRecordBuilder,
+};
 use gzp::{
     deflate::Gzip,
     par::compress::{ParCompress, ParCompressBuilder},
@@ -40,13 +44,91 @@ pub fn match_output<P: AsRef<Path>>(path: Option<P>) -> Result<Box<dyn Write + S
     Ok(Box::new(BufWriter::new(inner)))
 }
 
-/// Builds a writer that mirrors the input file's own header/configuration.
-pub fn builder_from_reader(reader: &BinseqReader) -> BinseqWriterBuilder {
-    match reader {
+/// Builds a writer with the record layout of the input at `path` (read by `reader`).
+///
+/// CBQ outputs keep the input's attributes and block size but use the default codec
+/// settings rather than the input's, settled once from the start of the input.
+pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWriterBuilder> {
+    Ok(match reader {
         BinseqReader::Bq(r) => BinseqWriterBuilder::from_bq_header(r.header()),
         BinseqReader::Vbq(r) => BinseqWriterBuilder::from_vbq_header(r.header()),
-        BinseqReader::Cbq(r) => BinseqWriterBuilder::from_cbq_header(r.header()),
+        BinseqReader::Cbq(r) => {
+            settle_codecs(cbq_builder(&r.header()), |w| sample_binseq(path, w))?
+        }
         _ => unimplemented!("Unrecognized reader type"),
+    })
+}
+
+/// A CBQ builder for the record layout of `header`, with default codec settings.
+pub fn cbq_builder(header: &cbq::FileHeader) -> BinseqWriterBuilder {
+    BinseqWriterBuilder::new(Format::Cbq)
+        .paired(header.is_paired())
+        .quality(header.has_qualities())
+        .headers(header.has_headers())
+        .flags(header.has_flags())
+        .block_size(header.block_size as usize)
+}
+
+/// Records read ahead to decide CBQ codecs.
+pub const CODEC_SAMPLE_SIZE: usize = 4096;
+
+/// Decides the CBQ codec policies once, from the records `fill` pushes with
+/// `push_sample`, and fixes them on the CBQ `builder`.
+///
+/// Every writer built from the result (the global writer, its per-thread buffers, each
+/// split output) then codes alike; left on `Auto`, each would trial its own first block.
+pub fn settle_codecs(
+    builder: BinseqWriterBuilder,
+    fill: impl FnOnce(&mut cbq::ColumnarBlockWriter<io::Sink>) -> Result<()>,
+) -> Result<BinseqWriterBuilder> {
+    let BinseqWriter::Cbq(mut w) = builder.clone().headless(true).build(io::sink())? else {
+        return Ok(builder);
+    };
+    fill(&mut w)?;
+    w.settle_codec_policies()?;
+    let quality = cbq::Attribute::Quality;
+    Ok(builder.codec_policy(quality, w.codec_policy(quality)))
+}
+
+/// Pushes the first [`CODEC_SAMPLE_SIZE`] records of the BINSEQ file at `path` as a codec sample.
+fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Result<()> {
+    if !w.header().has_qualities() {
+        return Ok(()); // only the quality codec is trialled
+    }
+    let reader = BinseqReader::new(path)?;
+    let n = reader.num_records()?.min(CODEC_SAMPLE_SIZE);
+    let sample = OwnedRecords::default();
+    reader.process_parallel_range(sample.clone(), 1, 0..n)?;
+    for [sseq, squal, sheader, xseq, xqual, xheader] in sample.0.lock().unwrap().iter() {
+        let mut rec = SequencingRecordBuilder::default()
+            .s_seq(sseq)
+            .s_qual(squal)
+            .s_header(sheader);
+        if w.header().is_paired() {
+            rec = rec.x_seq(xseq).x_qual(xqual).x_header(xheader);
+        }
+        if !w.push_sample(rec.build()?)? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Owned copies of records: `[sseq, squal, sheader, xseq, xqual, xheader]`.
+#[derive(Clone, Default)]
+struct OwnedRecords(Arc<Mutex<Vec<[Vec<u8>; 6]>>>);
+impl binseq::ParallelProcessor for OwnedRecords {
+    fn process_record<R: BinseqRecord>(&mut self, r: R) -> binseq::Result<()> {
+        let fields = [
+            r.sseq(),
+            r.squal(),
+            r.sheader(),
+            r.xseq(),
+            r.xqual(),
+            r.xheader(),
+        ];
+        self.0.lock().unwrap().push(fields.map(<[u8]>::to_vec));
+        Ok(())
     }
 }
 

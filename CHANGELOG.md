@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.7.0 (unreleased)
+
+Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (binseq 0.12) to read; version 1 files stay readable.
+
+### Features
+
+- `info` on cbq shows a composition table: codec(s), stored and decoded size, compression ratio and share of the file for each attribute, plus overhead; `--json` adds `columns`, `file_size`, `other_bytes`, `overhead_bytes`, `writer` and `unknown_attributes`
+- `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
+- `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
+- `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec zstd|nametok` choose cbq column codecs
+
+### Changes
+
+- cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
+- `cat`, `sample`, `split` and `revcomp` write cbq with default codec settings, not the input's compression level
+- `info --json` no longer has `compression_level` for cbq (it is per column now; see `columns[].codecs`)
+
+### Fixes
+
+- `cat` on cbq accepts inputs that differ only in format version, writer or compression level
+
+### Dependencies
+
+- `binseq` 0.11 → 0.12
+
 ## 0.6.1
 
 ### Features

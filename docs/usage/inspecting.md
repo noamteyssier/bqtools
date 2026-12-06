@@ -15,6 +15,15 @@ bqtools info *.cbq --num
 bqtools info reads.cbq --show-index
 ```
 
+For cbq, the summary ends with a composition table: for each attribute (sequences, headers, qualities, ...) the codec(s) it was stored with, its stored and decoded size, the compression ratio, and its share of the file. Overhead is the file header, block headers and index. `--json` carries the same numbers under `columns`.
+
+```bash
+# per-block codecs, sizes and ratios (cbq only)
+bqtools info reads.cbq --show-headers
+```
+
+Version 1 cbq files did not record the decoded size of headers, so their ratio shows `n/a`, and their header-length column is reported as `other`.
+
 For scripts, use `--num` or `--json`. The default table prints counts with `_` separators.
 
 ```bash

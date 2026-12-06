@@ -1,5 +1,8 @@
 use anyhow::{bail, Result};
-use binseq::{BitSize, Policy};
+use binseq::{
+    cbq::{Codec, CodecPolicy, PhraseMethod},
+    BitSize, Policy,
+};
 use clap::{
     builder::{PossibleValuesParser, TypedValueParser},
     Parser, ValueEnum,
@@ -251,7 +254,8 @@ pub struct OutputBinseqOptions {
 
     /// Skip ZSTD compression of VBQ blocks (default: compressed)
     ///
-    /// Only used by vbq; bq is never compressed and cbq always is.
+    /// Only used by vbq; bq is never compressed and cbq always is (columns that
+    /// would not shrink are stored raw).
     #[clap(short = 'u', long)]
     pub uncompressed: bool,
 
@@ -279,9 +283,23 @@ pub struct OutputBinseqOptions {
     /// Between 1 and 22; higher levels compress better at the cost of speed.
     /// 0 uses zstd's default level.
     ///
-    /// Only used by cbq (vbq always uses level 3).
+    /// Only used by cbq (vbq always uses level 3), for its zstd-coded columns.
     #[clap(short, long, default_value = "3")]
     pub level: i32,
+
+    /// Codec for cbq quality scores
+    ///
+    /// `auto` picks the smallest of zstd and the phrase codec, decided once from the
+    /// start of the input. `trie` is the phrase codec's faster-decoding method.
+    #[clap(long, value_enum, default_value = "auto")]
+    pub quality_codec: QualityCodec,
+
+    /// Codec for cbq headers
+    ///
+    /// `nametok` tokenizes read names (Illumina-style names shrink ~4x) but decodes
+    /// slower than zstd.
+    #[clap(long, value_enum, default_value = "zstd")]
+    pub header_codec: HeaderCodec,
 
     /// Archive mode
     ///
@@ -322,6 +340,38 @@ impl OutputBinseqOptions {
             BitSize::Four
         } else {
             BitSize::Two
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum QualityCodec {
+    Auto,
+    Zstd,
+    Phrase,
+    Trie,
+}
+impl From<QualityCodec> for CodecPolicy {
+    fn from(value: QualityCodec) -> Self {
+        match value {
+            QualityCodec::Auto => CodecPolicy::Auto,
+            QualityCodec::Zstd => CodecPolicy::Fixed(Codec::Zstd),
+            QualityCodec::Phrase => CodecPolicy::Phrase(PhraseMethod::Phrase),
+            QualityCodec::Trie => CodecPolicy::Phrase(PhraseMethod::Trie),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum HeaderCodec {
+    Zstd,
+    Nametok,
+}
+impl From<HeaderCodec> for CodecPolicy {
+    fn from(value: HeaderCodec) -> Self {
+        match value {
+            HeaderCodec::Zstd => CodecPolicy::Fixed(Codec::Zstd),
+            HeaderCodec::Nametok => CodecPolicy::Fixed(Codec::NameTok),
         }
     }
 }
@@ -453,6 +503,8 @@ pub struct BinseqConfig {
     pub headers: bool,
     pub threads: usize,
     pub compression_level: i32,
+    pub quality_codec: CodecPolicy,
+    pub header_codec: CodecPolicy,
 }
 impl From<OutputBinseqOptions> for BinseqConfig {
     fn from(options: OutputBinseqOptions) -> Self {
@@ -465,6 +517,8 @@ impl From<OutputBinseqOptions> for BinseqConfig {
             headers: options.headers(),
             threads: options.threads(),
             compression_level: options.level,
+            quality_codec: options.quality_codec.into(),
+            header_codec: options.header_codec.into(),
         }
     }
 }

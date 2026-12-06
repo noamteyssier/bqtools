@@ -17,7 +17,7 @@ For the format family, its applications, and benchmarks against other formats, s
 !!! tip
     Use `*.cbq` unless you have a reason not to.
 
-`*.cbq` is lossless by default and handles variable-length reads. Blocked-columnar compression of sequence attributes gives it better compression than `*.vbq` and `*.bq`. Quality scores and headers are kept by default and can be excluded. See the [BINSEQ docs](https://docs.rs/binseq/latest/binseq/cbq/index.html) for details.
+`*.cbq` is lossless by default and handles variable-length reads. Blocked-columnar compression of sequence attributes gives it better compression than `*.vbq` and `*.bq`. Quality scores and headers are kept by default and can be excluded. Each column picks its own codec (zstd, the phrase codec for qualities, a name tokenizer for headers), recorded in the file, along with checksums. bqtools reads both version 1 and version 2 cbq files and writes version 2, which older bqtools (< 0.7) cannot read. See the [BINSEQ docs](https://docs.rs/binseq/latest/binseq/cbq/index.html) for details.
 
 Use `*.bq` if you only need sequences and your reads are fixed-length. It is the fastest variant, but lossy by design.
 

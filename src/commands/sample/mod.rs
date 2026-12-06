@@ -53,7 +53,8 @@ fn run_binseq(args: &SampleCommand) -> Result<()> {
         pipe: false,
         threads: args.output.threads,
     };
-    let writer = builder_from_reader(&reader).build(out.as_writer(args.input.mode()?)?)?;
+    let writer = builder_from_reader(&reader, args.input.path())?
+        .build(out.as_writer(args.input.mode()?)?)?;
     let range = args.input.range(reader.num_records()?)?;
     let mut proc = Sampler {
         inner: Encoder::new(writer)?,
