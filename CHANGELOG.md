@@ -10,6 +10,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
 - `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
 - `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
+- `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 
 ### Changes
 

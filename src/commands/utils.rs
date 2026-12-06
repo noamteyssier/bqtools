@@ -55,8 +55,29 @@ pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWr
         BinseqReader::Cbq(r) => {
             settle_codecs(cbq_builder(&r.header()), |w| sample_binseq(path, w))?
         }
+        // ponytail: codecs are settled from a second read of the input; buffer the
+        // stream's first records if writing BINSEQ from stdin is needed
+        BinseqReader::CbqStream(_) => {
+            anyhow::bail!("writing BINSEQ output needs a file input, not a stream")
+        }
         _ => unimplemented!("Unrecognized reader type"),
     })
+}
+
+/// Runs `proc` over `range` of `reader`; `0..usize::MAX` reads a whole stream.
+pub fn process<P: binseq::ParallelProcessor>(
+    reader: BinseqReader,
+    proc: P,
+    threads: usize,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    use binseq::ParallelReader;
+    if range.end == usize::MAX {
+        reader.process_parallel(proc, threads)?;
+    } else {
+        reader.process_parallel_range(proc, threads, range)?;
+    }
+    Ok(())
 }
 
 /// A CBQ builder for the record layout of `header`, with default codec settings.
@@ -96,7 +117,7 @@ fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Resu
         return Ok(()); // only the quality codec is trialled
     }
     let reader = BinseqReader::new(path)?;
-    let n = reader.num_records()?.min(CODEC_SAMPLE_SIZE);
+    let n = reader.num_records()?.map_or(CODEC_SAMPLE_SIZE, |n| n.min(CODEC_SAMPLE_SIZE));
     let sample = OwnedRecords::default();
     reader.process_parallel_range(sample.clone(), 1, 0..n)?;
     for [sseq, squal, sheader, xseq, xqual, xheader] in sample.0.lock().unwrap().iter() {

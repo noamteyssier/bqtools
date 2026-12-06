@@ -80,7 +80,7 @@ fn run_pattern_count(
         args.grep.range.unwrap_or_default(),
         args.grep.header,
     );
-    reader.process_parallel_range(proc.clone(), args.output.threads(), range)?;
+    crate::commands::utils::process(reader, proc.clone(), args.output.threads(), range)?;
     proc.pprint_pattern_counts()?;
     Ok(())
 }
@@ -111,7 +111,7 @@ fn run_grep(
         args.should_color(),
     );
 
-    reader.process_parallel_range(proc.clone(), args.output.threads(), range)?;
+    crate::commands::utils::process(reader, proc.clone(), args.output.threads(), range)?;
     if count {
         proc.pprint_counts();
     }
@@ -121,7 +121,7 @@ fn run_grep(
 
 pub fn run(args: &GrepCommand) -> Result<()> {
     args.grep.validate()?;
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, range);

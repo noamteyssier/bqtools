@@ -1,5 +1,4 @@
 use anyhow::Result;
-use binseq::BinseqReader;
 use log::trace;
 
 use crate::cli::QcCommand;
@@ -19,21 +18,19 @@ pub type QualAbundance = [usize; 94];
 pub const DEFAULT_QUAL_ABUNDANCE: QualAbundance = [0; 94];
 
 pub fn run(args: &QcCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let paired = reader.is_paired();
-    let total_records = reader.num_records()?;
-    let range = args.input.range(total_records)?;
+    let range = args.input.range(reader.num_records()?)?;
 
     let mut proc = proc::QcProcessor::new(
         &args.qc,
         range.start,
         args.input.path().to_string(),
-        range.len(),
         paired,
     )?;
 
     trace!("Processing span: {}..{}", range.start, range.end);
-    reader.process_parallel_range(proc.clone(), args.qc.threads, range)?;
+    crate::commands::utils::process(reader, proc.clone(), args.qc.threads, range)?;
     proc.finish()?;
 
     Ok(())

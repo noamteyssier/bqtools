@@ -23,6 +23,7 @@ fn reader_has_headers(reader: &BinseqReader) -> bool {
         BinseqReader::Bq(_) => false,
         BinseqReader::Vbq(reader) => reader.header().headers,
         BinseqReader::Cbq(reader) => reader.header().has_headers(),
+        BinseqReader::CbqStream(reader) => reader.header().has_headers(),
         _ => unimplemented!("Unrecognized reader type"),
     }
 }
@@ -64,7 +65,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         input: path.to_string(),
         span: args.span,
     };
-    let reader = BinseqReader::new(path)?;
+    let reader = input.reader()?;
     if args.opts.mate == Mate::Two && !reader.is_paired() {
         bail!(
             "`--mate/-M 2` was requested but `{path}` is single-channel (no extended/mate-2 \
@@ -76,6 +77,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         BinseqReader::Bq(_) => (false, false),
         BinseqReader::Vbq(r) => (r.header().qual, r.header().flags),
         BinseqReader::Cbq(r) => (r.header().has_qualities(), r.header().has_flags()),
+        BinseqReader::CbqStream(r) => (r.header().has_qualities(), r.header().has_flags()),
         _ => unimplemented!("Unrecognized reader type"),
     };
     if fields.headers && !reader_has_headers(&reader) {
@@ -93,7 +95,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
     let processor = VerifyProcessor::new(fields, args.opts.mate);
 
     let range = input.range(reader.num_records()?)?;
-    reader.process_parallel_range(processor.clone(), args.opts.threads, range)?;
+    crate::commands::utils::process(reader, processor.clone(), args.opts.threads, range)?;
 
     Ok(VerifyReport {
         path: path.to_string(),

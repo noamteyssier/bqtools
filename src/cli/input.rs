@@ -218,7 +218,7 @@ pub struct BatchEncodingOptions {
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "INPUT FILE OPTIONS")]
 pub struct InputBinseq {
-    /// Input BINSEQ file (.bq/.vbq/.cbq)
+    /// Input BINSEQ file (.bq/.vbq/.cbq), or `-` for a CBQ stream on stdin
     pub input: String,
 
     /// Span of records to process, as `START..END` [default: all records]
@@ -233,18 +233,39 @@ impl InputBinseq {
         &self.input
     }
 
-    /// Records selected by `--span` (all `num_records` when unset).
-    pub fn range(&self, num_records: usize) -> Result<std::ops::Range<usize>> {
-        self.span
-            .map_or(Ok(0..num_records), |span| span.get_range(num_records))
+    pub fn is_stdin(&self) -> bool {
+        self.input == "-"
+    }
+
+    /// Opens the input; `-` reads a CBQ stream from stdin (BQ/VBQ need a file).
+    pub fn reader(&self) -> Result<BinseqReader> {
+        Ok(if self.is_stdin() {
+            BinseqReader::from_reader(std::io::stdin())?
+        } else {
+            BinseqReader::new(&self.input)?
+        })
+    }
+
+    /// Records selected by `--span`, given the record count (`None` for a stream).
+    ///
+    /// A whole stream is `0..usize::MAX`, run with [`process`](crate::commands::utils::process).
+    pub fn range(&self, num_records: Option<usize>) -> Result<std::ops::Range<usize>> {
+        match (num_records, self.span) {
+            (Some(n), span) => span.map_or(Ok(0..n), |span| span.get_range(n)),
+            (None, None) => Ok(0..usize::MAX),
+            (None, Some(Span { start, end: Some(end) })) => Ok(start.unwrap_or(0)..end),
+            (None, Some(_)) => bail!("`--span` on a stream needs an end (e.g. `..1000`)"),
+        }
     }
 
     pub fn mode(&self) -> Result<BinseqMode> {
-        let reader = BinseqReader::new(&self.input)?;
-        match reader {
+        if self.is_stdin() {
+            return Ok(BinseqMode::Cbq); // only CBQ streams; don't consume stdin
+        }
+        match BinseqReader::new(&self.input)? {
             BinseqReader::Bq(_) => Ok(BinseqMode::Bq),
             BinseqReader::Vbq(_) => Ok(BinseqMode::Vbq),
-            BinseqReader::Cbq(_) => Ok(BinseqMode::Cbq),
+            BinseqReader::Cbq(_) | BinseqReader::CbqStream(_) => Ok(BinseqMode::Cbq),
             _ => unimplemented!("Unrecognized reader type"),
         }
     }
@@ -305,5 +326,27 @@ impl FromStr for Span {
         let end = parse_bound(end_str, "end")?;
 
         Ok(Self { start, end })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn input(span: Option<&str>) -> InputBinseq {
+        InputBinseq {
+            input: "-".into(),
+            span: span.map(|s| s.parse().unwrap()),
+        }
+    }
+
+    #[test]
+    fn stream_range() {
+        assert_eq!(input(None).range(None).unwrap(), 0..usize::MAX);
+        assert_eq!(input(Some("..50")).range(None).unwrap(), 0..50);
+        assert_eq!(input(Some("10..50")).range(None).unwrap(), 10..50);
+        assert!(input(Some("10..")).range(None).is_err());
+        // files still clip
+        assert_eq!(input(Some("10..500")).range(Some(100)).unwrap(), 10..100);
     }
 }

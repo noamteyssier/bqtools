@@ -6,7 +6,6 @@ pub use decode_binseq::{Decoder, Sample};
 pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 
 use anyhow::{bail, Result};
-use binseq::prelude::*;
 use log::{info, warn};
 
 pub fn build_writer(args: &OutputFile, format: FileFormat, paired: bool) -> Result<SplitWriter> {
@@ -41,7 +40,7 @@ pub fn run_with(
     output: &OutputFile,
     sample: impl FnOnce(std::ops::Range<usize>) -> Option<Sample>,
 ) -> Result<Decoder> {
-    let reader = BinseqReader::new(input.path())?;
+    let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
     let format = output.format()?;
     let writer = build_writer(output, format, reader.is_paired())?;
@@ -51,7 +50,7 @@ pub fn run_with(
         Mate::One
     };
     let proc = Decoder::new(writer, format, mate, sample(range.clone()));
-    reader.process_parallel_range(proc.clone(), output.threads(), range)?;
+    crate::commands::utils::process(reader, proc.clone(), output.threads(), range)?;
     Ok(proc)
 }
 

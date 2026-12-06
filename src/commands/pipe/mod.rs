@@ -35,6 +35,9 @@ pub enum PairedChannels {
 pub fn run(args: &PipeCommand) -> Result<()> {
     let opts = &args.pipe;
     let format = opts.format;
+    if args.input.is_stdin() {
+        anyhow::bail!("`pipe` reads its input once per FIFO and needs a file, not a stream");
+    }
     let reader = BinseqReader::new(args.input.path())?;
     let span = args.input.range(reader.num_records()?)?;
     let paired = reader.is_paired();

@@ -1,7 +1,6 @@
 mod splitter;
 
 use anyhow::{bail, Result};
-use binseq::BinseqReader;
 
 use splitter::{SplitProcessor, Splitter};
 
@@ -63,7 +62,7 @@ fn build_splitter(args: &SplitCommand, paired: bool) -> Result<Splitter> {
 }
 
 pub fn run(args: &SplitCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
     let splitter = build_splitter(args, reader.is_paired())?;
     let builder = builder_from_reader(&reader, args.input.path())?;

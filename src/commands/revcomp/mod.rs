@@ -1,7 +1,6 @@
 mod processor;
 
 use anyhow::Result;
-use binseq::BinseqReader;
 use log::{info, warn};
 
 use crate::{
@@ -11,7 +10,7 @@ use crate::{
 use processor::RevCompProcessor;
 
 pub fn run(args: &RevcompCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let mate = if !reader.is_paired() && args.mate != Mate::Both {
         warn!("Ignoring `--mate/-M` flag as only single channel found in file");
         Mate::Both

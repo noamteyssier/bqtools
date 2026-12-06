@@ -385,7 +385,7 @@ enum BinseqInfo {
 impl BinseqInfo {
     pub fn from_path(path: &str) -> Result<Self> {
         let reader = BinseqReader::new(path)?;
-        let num_records = reader.num_records()?;
+        let num_records = reader.num_records()?.unwrap_or_default(); // files always know it
         match reader {
             BinseqReader::Bq(bq_reader) => Ok(BinseqInfo::Bq(BqInfo::new(
                 path.to_string(),
@@ -483,10 +483,11 @@ pub fn run(args: &InfoCommand) -> Result<()> {
         let mut num_ok = 0;
         for path in &args.input {
             match BinseqReader::new(path.as_str()).and_then(|r| r.num_records()) {
-                Ok(n) => {
+                Ok(Some(n)) => {
                     num_ok += 1;
                     println!("{n}\t{path}");
                 }
+                Ok(None) => unreachable!("a file always knows its record count"),
                 Err(e) => warn!("Unable to read path: {path} - {e}"),
             }
         }
