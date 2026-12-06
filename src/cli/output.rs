@@ -157,8 +157,31 @@ pub struct OutputBinseq {
     /// Pipe the output to stdout (single-output encodes only)
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
+
+    /// Add a `KEY=VALUE` entry to the file's metadata section (repeatable, CBQ only)
+    ///
+    /// Keys must be unique and keep their order; `bqtools info` lists them.
+    #[clap(long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+    pub metadata: Vec<(String, String)>,
 }
+
+/// Parses `KEY=VALUE` (the value may contain `=`; the key may not be empty).
+fn parse_meta(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key.to_string(), value.to_string())),
+        _ => Err(format!("expected KEY=VALUE, got `{s}`")),
+    }
+}
+
 impl OutputBinseq {
+    /// Writer settings: the encoding options plus the metadata entries.
+    pub fn config(&self) -> BinseqConfig {
+        BinseqConfig {
+            metadata: self.metadata.clone(),
+            ..self.options.into()
+        }
+    }
+
     pub fn mode(&self) -> Result<BinseqMode> {
         if let Some(mode) = self.options.mode {
             Ok(mode)
@@ -487,7 +510,7 @@ fn parse_memory_size(input: &str) -> Result<usize, String> {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 pub struct BinseqConfig {
     pub compress: bool,
     pub quality: bool,
@@ -499,6 +522,8 @@ pub struct BinseqConfig {
     pub compression_level: i32,
     pub quality_codec: CodecPolicy,
     pub header_codec: CodecPolicy,
+    /// Metadata entries, in order
+    pub metadata: Vec<(String, String)>,
 }
 impl From<OutputBinseqOptions> for BinseqConfig {
     fn from(options: OutputBinseqOptions) -> Self {
@@ -513,6 +538,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
             compression_level: options.level,
             quality_codec: options.quality_codec.into(),
             header_codec: options.header_codec.into(),
+            metadata: Vec::new(),
         }
     }
 }

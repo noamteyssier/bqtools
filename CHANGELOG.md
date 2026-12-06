@@ -12,6 +12,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
 - cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment (`-r`/`-R` stay on R1/R2) and `grep` writes every segment. `qc` reports every segment (`_R3` files, ...). `pipe` makes one FIFO per segment (`{R3}` in `-x`/`-X` templates)
 - `info` on cbq shows the segment count and the file's metadata section
+- `encode --meta KEY=VALUE` (repeatable) writes entries to the cbq metadata section
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 
 ### Changes

@@ -33,7 +33,7 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
     let interleaved = args.input.interleaved;
     // evaluated lazily at each call site so input errors surface first
     let mode = args.output.mode();
-    let config = args.output.options.into();
+    let config = args.output.config();
 
     let (num_records, num_skipped) = if let Some(n) = args.input.segments {
         trace!("launching {n}-segment encoding (fastx)");
@@ -53,7 +53,7 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
                 args.input.single_path()?,
                 opath.as_deref(),
                 mode?,
-                config,
+                &config,
                 interleaved,
             )
         }
@@ -534,6 +534,41 @@ mod tests {
             qc_dir.join("gc_content_R3.tsv").exists(),
             "qc reports every segment"
         );
+        Ok(())
+    }
+
+    /// `--meta KEY=VALUE` entries land in the CBQ metadata section, in order.
+    #[test]
+    fn test_encode_metadata() -> Result<()> {
+        let fq = write_fastx().call()?;
+        let out = NamedTempFile::with_suffix(".cbq")?;
+        let cmd = crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            fq.path().to_str().unwrap(),
+            "-o",
+            out.path().to_str().unwrap(),
+            "--meta",
+            "sample=S1",
+            "--meta",
+            "note=a=b",
+        ])?;
+        super::run(&cmd)?;
+        let reader = binseq::BinseqReader::new(out.path().to_str().unwrap())?;
+        let meta: Vec<_> = reader.metadata().unwrap().iter().collect();
+        assert_eq!(meta, [("sample", "S1"), ("note", "a=b")]);
+        assert_eq!(count_binseq(out.path())?, DEFAULT_NUM_RECORDS);
+
+        // BQ/VBQ cannot store metadata
+        let vbq = NamedTempFile::with_suffix(".vbq")?;
+        let cmd = crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            fq.path().to_str().unwrap(),
+            "-o",
+            vbq.path().to_str().unwrap(),
+            "--meta",
+            "a=1",
+        ])?;
+        assert!(super::run(&cmd).is_err());
         Ok(())
     }
 

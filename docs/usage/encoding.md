@@ -28,6 +28,15 @@ bqtools encode interleaved.fq -I --segments 3 -o sample.cbq
 
 Every command handles any number of segments.
 
+## Metadata
+
+[`--meta`](../commands/encode.md#encode--meta) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them.
+
+```bash
+bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 \
+    --meta sample=S1 --meta segments=R1,R2,I1 -o sample.cbq
+```
+
 The variant comes from [`-m`](../commands/encode.md#encode--mode), else the `-o` extension, else `cbq`.
 
 ```bash

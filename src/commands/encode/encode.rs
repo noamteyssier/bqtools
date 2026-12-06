@@ -173,7 +173,7 @@ where
 /// Common writer settings for every input type.
 fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
     crate::commands::utils::warn_deprecated_write(mode);
-    BinseqWriterBuilder::new(mode.into())
+    let builder = BinseqWriterBuilder::new(mode.into())
         .block_size(config.block_size)
         .compression(config.compress)
         .compression_level(config.compression_level)
@@ -182,7 +182,11 @@ fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
         .policy(config.policy)
         .bitsize(config.bitsize)
         .codec_policy(cbq::Attribute::Quality, config.quality_codec)
-        .codec_policy(cbq::Attribute::Headers, config.header_codec)
+        .codec_policy(cbq::Attribute::Headers, config.header_codec);
+    config
+        .metadata
+        .iter()
+        .fold(builder, |b, (key, value)| b.metadata(key, value))
 }
 
 /// Finish the writer and return the `(written, skipped)` record counts.
@@ -196,7 +200,7 @@ pub fn encode_htslib(
     inpath: Option<&str>,
     opath: Option<&str>,
     mode: BinseqMode,
-    config: BinseqConfig,
+    config: &BinseqConfig,
     paired: bool,
 ) -> Result<(usize, usize)> {
     use super::utils::get_sequence_len_htslib;
@@ -204,7 +208,7 @@ pub fn encode_htslib(
     use paraseq::{htslib, prelude::*};
 
     let ohandle = match_output(opath)?;
-    let mut builder = builder(mode, &config).paired(paired);
+    let mut builder = builder(mode, config).paired(paired);
 
     if matches!(mode, BinseqMode::Bq) {
         // stdin cannot be read twice to probe the sequence length
