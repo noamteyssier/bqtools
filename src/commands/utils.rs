@@ -17,7 +17,7 @@ use gzp::{
     deflate::Gzip,
     par::compress::{ParCompress, ParCompressBuilder},
 };
-use log::trace;
+use log::{trace, warn};
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
@@ -44,6 +44,14 @@ pub fn match_output<P: AsRef<Path>>(path: Option<P>) -> Result<Box<dyn Write + S
     Ok(Box::new(BufWriter::new(inner)))
 }
 
+/// Warns (once per run) that VBQ output is deprecated; call wherever a VBQ writer is built.
+pub fn warn_vbq_write() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        warn!("Writing VBQ is deprecated and will be removed in a future release; write CBQ instead (reading VBQ stays supported)");
+    });
+}
+
 /// Builds a writer with the record layout of the input at `path` (read by `reader`).
 ///
 /// CBQ outputs keep the input's attributes and block size but use the default codec
@@ -51,7 +59,12 @@ pub fn match_output<P: AsRef<Path>>(path: Option<P>) -> Result<Box<dyn Write + S
 pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWriterBuilder> {
     Ok(match reader {
         BinseqReader::Bq(r) => BinseqWriterBuilder::from_bq_header(r.header()),
-        BinseqReader::Vbq(r) => BinseqWriterBuilder::from_vbq_header(r.header()),
+        // VBQ writing is deprecated in binseq 0.12 but VBQ-in, VBQ-out stays supported
+        #[allow(deprecated)]
+        BinseqReader::Vbq(r) => {
+            warn_vbq_write();
+            BinseqWriterBuilder::from_vbq_header(r.header())
+        }
         BinseqReader::Cbq(r) => {
             settle_codecs(cbq_builder(&r.header()), |w| sample_binseq(path, w))?
         }
