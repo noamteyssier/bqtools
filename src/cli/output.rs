@@ -27,19 +27,19 @@ pub struct OutputFile {
     /// Files whose `segments` metadata entry names each segment (e.g.
     /// `segments=R1,R2,I1`, see `encode --meta`) use those names instead.
     ///
-    /// Only valid for paired (or more) input with `--mate both`; a `.gz`/`.zst` suffix
+    /// Only valid for paired (or more) input without `--seg`; a `.gz`/`.zst` suffix
     /// is added when compressing. Without it, segments are interleaved.
     #[clap(short, long, conflicts_with = "output")]
     pub prefix: Option<String>,
 
-    /// Which segment(s) to output: `both`/`all`, or a comma-separated list
+    /// Which segment(s) to output: `all`, or a comma-separated list
     ///
     /// Segments are 1-based indices or names from the file's `segments`
-    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-m 1`, `-m R2`,
-    /// `-m 1,I1`. For grep the selection also restricts every pattern to those
+    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-s 1`, `-s R2`,
+    /// `-s 1,I1`. For grep the selection also restricts every pattern to those
     /// segments. Ignored for single-end files.
-    #[clap(short = 'm', long, default_value = "both")]
-    pub mate: SegmentSelect,
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 
     /// Output file format [default: inferred from the output extension, else TSV]
     #[clap(short, long, value_parser = format_parser(&[FileFormat::Fasta, FileFormat::Fastq, FileFormat::Tsv]))]
@@ -179,8 +179,8 @@ impl SegRef {
     }
 }
 
-/// Which segments of each record a command works on (`--mate`): `both` (or
-/// `all`) for every segment, or a comma-separated list of [`SegRef`]s such as
+/// Which segments of each record a command works on (`--seg`): `all` for
+/// every segment, or a comma-separated list of [`SegRef`]s such as
 /// `1`, `2`, `R1,I1`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum SegmentSelect {
@@ -192,7 +192,7 @@ impl std::str::FromStr for SegmentSelect {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
-            "both" | "all" => Ok(Self::All),
+            "all" => Ok(Self::All),
             _ => SegRef::parse_list(s).map(Self::Only),
         }
     }
@@ -203,11 +203,11 @@ impl SegmentSelect {
     }
 
     /// Which of the segments (one label each) are selected. A selection on
-    /// single-segment records is ignored with a warning, so `--mate` does not
+    /// single-segment records is ignored with a warning, so `--seg` does not
     /// break single-end input.
     pub fn mask(&self, labels: &[String]) -> Result<Vec<bool>> {
         if labels.len() < 2 && !self.is_all() {
-            warn!("Ignoring `--mate` as records have a single segment");
+            warn!("Ignoring `--seg` as records have a single segment");
             return Ok(vec![true; labels.len()]);
         }
         self.strict_mask(labels)
@@ -236,7 +236,7 @@ impl std::fmt::Display for SegRef {
 impl std::fmt::Display for SegmentSelect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::All => f.write_str("both"),
+            Self::All => f.write_str("all"),
             Self::Only(refs) => {
                 let refs: Vec<_> = refs.iter().map(ToString::to_string).collect();
                 f.write_str(&refs.join(","))

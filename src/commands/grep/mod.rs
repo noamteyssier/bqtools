@@ -19,7 +19,7 @@ use crate::{
 use anyhow::Result;
 use binseq::{cbq, prelude::*};
 
-/// Every pattern with its target segments, restricted to the `--mate`
+/// Every pattern with its target segments, restricted to the `--seg`
 /// selection `mask`. `labels` names the file's segments.
 fn load_patterns(args: &GrepCommand, labels: &[String], mask: &[bool]) -> Result<PatternSets> {
     let mut patterns = args.grep.pattern_sets(labels)?;
@@ -128,7 +128,7 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     let range = args.input.range(reader.num_records()?)?;
     count_only_decode(args, &mut reader);
     let labels = segment_labels(&reader);
-    let mask = args.output.mate.mask(&labels)?;
+    let mask = args.output.seg.mask(&labels)?;
     let patterns = load_patterns(args, &labels, &mask)?;
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, &patterns, range);
@@ -421,9 +421,9 @@ mod tests {
         ])?;
         crate::commands::encode::run(&encode_cmd)?;
 
-        // Counts matched pairs. `--mate` (unset here, defaults to `both`)
+        // Counts matched pairs. `--seg` (unset here, defaults to `all`)
         // also controls which mate's patterns are searched (see
-        // `PatternSets::restrict`), so it must stay unset to test `-s 1:`/`-s 2:`
+        // `PatternSets::restrict`), so it must stay unset to test `-e 1:`/`-e 2:`
         // independently; instead, matched pairs are written interleaved
         // (both mates per match) and the record count is halved.
         let run = |extra: &[&str]| -> Result<usize> {
@@ -446,24 +446,24 @@ mod tests {
 
         // `-s 1:` searches the primary header only.
         assert_eq!(
-            run(&["-s", "1:primary_B"])?,
+            run(&["-e", "1:primary_B"])?,
             1,
             "-s 1: should match the primary header it names"
         );
         assert_eq!(
-            run(&["-s", "1:extended_X"])?,
+            run(&["-e", "1:extended_X"])?,
             0,
             "-s 1: must not match the extended header"
         );
 
         // `-s 2:` searches the extended header only.
         assert_eq!(
-            run(&["-s", "2:extended_Z"])?,
+            run(&["-e", "2:extended_Z"])?,
             1,
             "-s 2: should match the extended header it names"
         );
         assert_eq!(
-            run(&["-s", "2:primary_A"])?,
+            run(&["-e", "2:primary_A"])?,
             0,
             "-s 2: must not match the primary header"
         );
@@ -504,7 +504,7 @@ mod tests {
         assert!(result.is_err(), "--header should conflict with --range");
     }
 
-    /// `-m 2` on a single-end file used to move every pattern to the empty
+    /// `-s 2` on a single-end file used to move every pattern to the empty
     /// extended sequence, so nothing matched.
     #[test]
     fn test_grep_single_end_ignores_mate() -> Result<()> {
@@ -517,7 +517,7 @@ mod tests {
             "grep",
             bq_tmp.path().to_str().unwrap(),
             "A",
-            "-m",
+            "-s",
             "2",
             "-o",
             out_tmp.path().to_str().unwrap(),

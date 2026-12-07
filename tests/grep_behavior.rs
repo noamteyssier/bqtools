@@ -156,15 +156,15 @@ fn record_selection() {
 
     // pattern sets: either / primary (-r) / extended (-R)
     m(p, &["@GATTA"], pair(&[1, 2]));
-    m(p, &["-s", "1:@GATTA"], pair(&[1]));
-    m(p, &["-s", "2:@GATTA"], pair(&[2]));
+    m(p, &["-e", "1:@GATTA"], pair(&[1]));
+    m(p, &["-e", "2:@GATTA"], pair(&[2]));
     m(p, &["@CCCCCCCC"], vec![]);
 
     // AND (default) vs OR across sets and within a set
-    m(p, &["-s", "1:@GATTA", "-s", "2:@CCCC"], pair(&[1]));
+    m(p, &["-e", "1:@GATTA", "-e", "2:@CCCC"], pair(&[1]));
     m(
         p,
-        &["-s", "1:@GATTA", "-s", "2:@CCCC", "--or-logic"],
+        &["-e", "1:@GATTA", "-e", "2:@CCCC", "--or-logic"],
         pair(&[1, 3]),
     );
     m(p, &["@GATT", "@CCCC"], pair(&[1]));
@@ -175,10 +175,10 @@ fn record_selection() {
     m(p, &["-v", "@GATT", "@CCCC"], pair(&[0, 2, 3]));
     m(p, &["-v", "@GATT", "@CCCC", "--or-logic"], pair(&[0]));
 
-    // --mate restricts patterns AND output to that mate
-    m(p, &["-m", "1", "@TTTT"], mate(&R1, &[2]));
-    m(p, &["-m", "2", "@TTTT"], mate(&R2, &[3]));
-    m(p, &["-m", "both", "@TTTT"], pair(&[2, 3]));
+    // --seg restricts patterns AND output to that mate
+    m(p, &["-s", "1", "@TTTT"], mate(&R1, &[2]));
+    m(p, &["-s", "2", "@TTTT"], mate(&R2, &[3]));
+    m(p, &["-s", "all", "@TTTT"], pair(&[2, 3]));
 
     // --range is 0-based, end-exclusive, clamped
     m(p, &["--range", "0..5", "@GATTA"], pair(&[1, 2]));
@@ -188,9 +188,9 @@ fn record_selection() {
     m(p, &["--range", "3..", "@TTACA"], vec![]);
     m(p, &["--range", "..100", "@GATTA"], pair(&[1, 2]));
 
-    // single-end: --mate is ignored
+    // single-end: --seg is ignored
     m(s, &["@GATTA"], mate(&R1, &[1]));
-    m(s, &["-m", "2", "@GATTA"], mate(&R1, &[1]));
+    m(s, &["-s", "2", "@GATTA"], mate(&R1, &[1]));
     m(s, &["-v", "@GATTA"], mate(&R1, &[0, 2, 3]));
     m(s, &["@AC", "@GT"], mate(&R1, &[0, 3]));
     m(s, &["@AC", "@GT", "--or-logic"], mate(&R1, &[0, 1, 3]));
@@ -238,12 +238,12 @@ fn count_modes() {
     );
     m(
         p,
-        &["-P", "-s", "1:@AAAA", "-s", "2:@AAAA"],
+        &["-P", "-e", "1:@AAAA", "-e", "2:@AAAA"],
         &format!("{head}AAAA\t0\t0.0\nAAAA\t1\t0.25"),
     );
     m(
         p,
-        &["-P", "-s", "1:@GATTA", "-s", "2:@CCCC", "@TTTT"],
+        &["-P", "-e", "1:@GATTA", "-e", "2:@CCCC", "@TTTT"],
         &format!("{head}GATTA\t1\t0.25\nCCCC\t2\t0.5\nTTTT\t2\t0.5"),
     );
     m(
@@ -370,7 +370,7 @@ fn headers() {
 
     assert_eq!(g(&["-H", "r1"]), pair(&[1]));
     assert_eq!(g(&["-H", "-v", "r1"]), pair(&[0, 2, 3]));
-    assert_eq!(g(&["-H", "-s", "1:r[23]"]), pair(&[2, 3]));
+    assert_eq!(g(&["-H", "-e", "1:r[23]"]), pair(&[2, 3]));
     assert_eq!(fx.ok(false, &["-H", "-C", "r[12]"]), "2\n");
     assert_eq!(
         fx.ok(false, &["-H", "-P", "r1", "r2"]),
@@ -446,14 +446,14 @@ fn rejected_invocations() {
         assert!(!fx.run(single, &args).0, "grep {args:?} should fail");
     };
     fails(false, &[]); // no patterns
-    fails(false, &["-m", "1", "-s", "2:GATTA"]); // nothing left for mate 1
-    fails(false, &["-m", "2", "-s", "1:GATTA"]); // nothing left for mate 2
-    fails(true, &["-s", "2:GATTA"]); // no segment 2 to search
-    fails(true, &["-s", "1:GATTA", "-s", "2:CCCC"]);
-    fails(true, &["-m", "1", "-s", "2:GATTA"]);
-    fails(false, &["-s", "R9:GATTA"]); // unknown segment name
-    fails(false, &["-s", "0:GATTA"]); // indices are 1-based
-    fails(false, &["-s", "GATTA"]); // missing SEG:
+    fails(false, &["-s", "1", "-e", "2:GATTA"]); // nothing left for mate 1
+    fails(false, &["-s", "2", "-e", "1:GATTA"]); // nothing left for mate 2
+    fails(true, &["-e", "2:GATTA"]); // no segment 2 to search
+    fails(true, &["-e", "1:GATTA", "-e", "2:CCCC"]);
+    fails(true, &["-s", "1", "-e", "2:GATTA"]);
+    fails(false, &["-e", "R9:GATTA"]); // unknown segment name
+    fails(false, &["-e", "0:GATTA"]); // indices are 1-based
+    fails(false, &["-e", "GATTA"]); // missing SEG:
     let xfile = fx.file("x.txt", "GATTA\n");
     fails(true, &["--seg-file", &format!("2:{xfile}")]);
     // segment-1 and any-segment patterns stay valid on single-end input
@@ -497,7 +497,7 @@ fn count_rejects_compress() {
 }
 
 /// A third segment (an index read) is searched by positional patterns and
-/// written with `--mate both`; `-r`/`-R` stay on the mates.
+/// written with every segment; `-e 1:`/`-e 2:` stay on their segments.
 #[test]
 fn three_segments() {
     const I1: [&str; 4] = ["ACACAC", "ACACAC", "TGCATG", "ACACAC"];
@@ -558,16 +558,16 @@ fn three_segments() {
     };
 
     assert_eq!(grep(&["@TGCAT"]), all(2));
-    assert_eq!(grep(&["-s", "1:@TGCAT"]), Vec::<String>::new());
-    assert_eq!(grep(&["-s", "2:@TGCAT"]), Vec::<String>::new());
-    assert_eq!(grep(&["-m", "1", "@GATTA"]), mate(&R1, &[1]));
+    assert_eq!(grep(&["-e", "1:@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-e", "2:@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-s", "1", "@GATTA"]), mate(&R1, &[1]));
     // segments by index, by metadata name, and as lists
     for seg in ["3", "I1", "1,3", "R2,I1"] {
-        assert_eq!(grep(&["-s", &format!("{seg}:@TGCAT")]), all(2), "{seg}");
+        assert_eq!(grep(&["-e", &format!("{seg}:@TGCAT")]), all(2), "{seg}");
     }
-    assert_eq!(grep(&["-m", "I1", "@TGCAT"]), ["r2\tTGCATG"]);
+    assert_eq!(grep(&["-s", "I1", "@TGCAT"]), ["r2\tTGCATG"]);
     assert_eq!(
-        grep(&["-m", "R1,I1", "@GATTA"]),
+        grep(&["-s", "R1,I1", "@GATTA"]),
         sorted_lines("r1\tGATTACAGAT\nr1\tACACAC\n")
     );
     assert_eq!(grep(&["-C", "@ACAC"]), ["3"]);

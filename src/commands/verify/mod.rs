@@ -70,9 +70,9 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
     let reader = input.reader()?;
     let mask = args
         .opts
-        .mate
+        .seg
         .strict_mask(&segment_labels(&reader))
-        .map_err(|e| anyhow::anyhow!("`--mate/-M {}` on `{path}`: {e}", args.opts.mate))?;
+        .map_err(|e| anyhow::anyhow!("`--seg {}` on `{path}`: {e}", args.opts.seg))?;
 
     let (stored_qual, stored_flags) = match &reader {
         BinseqReader::Bq(_) => (false, false),
@@ -102,7 +102,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         path: path.to_string(),
         algorithm: "xxh3-64/wrapping-sum",
         fields: field_labels(fields),
-        mate: args.opts.mate.to_string(),
+        seg: args.opts.seg.to_string(),
         num_records: processor.num_records(),
         checksum: format!("{:016x}", processor.checksum()),
     })
@@ -113,7 +113,7 @@ struct VerifyReport {
     path: String,
     algorithm: &'static str,
     fields: Vec<&'static str>,
-    mate: String,
+    seg: String,
     num_records: usize,
     checksum: String,
 }
@@ -365,8 +365,8 @@ mod tests {
             crate::commands::encode::run(&cmd)?;
 
             let both = checksum(bq_tmp.path(), &[])?;
-            let mate1 = checksum(bq_tmp.path(), &["-M", "1"])?;
-            let mate2 = checksum(bq_tmp.path(), &["-M", "2"])?;
+            let mate1 = checksum(bq_tmp.path(), &["-s", "1"])?;
+            let mate2 = checksum(bq_tmp.path(), &["-s", "2"])?;
 
             assert_ne!(both, mate1, "mode={mode:?}");
             assert_ne!(both, mate2, "mode={mode:?}");
@@ -377,18 +377,18 @@ mod tests {
 
     /// Requesting mate 2 on a single-channel (unpaired) file must hard-error
     /// rather than silently produce a checksum over no fields. Mate 1 and
-    /// mate "both" are unaffected, since the primary channel always exists.
+    /// `--seg all` are unaffected, since the primary channel always exists.
     #[test]
     fn test_verify_rejects_mate_two_on_single_channel_file() -> Result<()> {
         let in_tmp = write_fastx().call()?;
         let bq_tmp = NamedTempFile::with_suffix(".cbq")?;
         encode(in_tmp.path(), bq_tmp.path(), &[])?;
 
-        let err = checksum(bq_tmp.path(), &["-M", "2"]).unwrap_err();
-        assert!(err.to_string().contains("--mate/-M 2"));
+        let err = checksum(bq_tmp.path(), &["-s", "2"]).unwrap_err();
+        assert!(err.to_string().contains("--seg 2"));
 
-        assert!(checksum(bq_tmp.path(), &["-M", "1"]).is_ok());
-        assert!(checksum(bq_tmp.path(), &["-M", "both"]).is_ok());
+        assert!(checksum(bq_tmp.path(), &["-s", "1"]).is_ok());
+        assert!(checksum(bq_tmp.path(), &["-s", "all"]).is_ok());
         Ok(())
     }
 

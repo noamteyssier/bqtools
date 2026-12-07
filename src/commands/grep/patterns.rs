@@ -243,7 +243,7 @@ impl PatternSets {
         fixed
     }
 
-    /// Applies `--mate`: restricts every pattern to the segments selected by
+    /// Applies `--seg`: restricts every pattern to the segments selected by
     /// `mask`, dropping patterns whose segments are all unselected, so no match
     /// can occur on an ignored segment.
     pub fn restrict(&mut self, mask: &[bool]) -> Result<()> {
@@ -258,7 +258,7 @@ impl PatternSets {
             }
         }
         if restricted.is_empty() {
-            bail!("No patterns search the segments selected by `--mate`");
+            bail!("No patterns search the segments selected by `--seg`");
         }
         *self = restricted;
         Ok(())

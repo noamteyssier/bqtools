@@ -11,7 +11,7 @@ use processor::RevCompProcessor;
 
 pub fn run(args: &RevcompCommand) -> Result<()> {
     let reader = args.input.reader()?;
-    let mask = args.mate.mask(&segment_labels(&reader))?;
+    let mask = args.seg.mask(&segment_labels(&reader))?;
 
     let range = args.input.range(reader.num_records()?)?;
     let builder = builder_from_reader(&reader, args.input.path())?;
@@ -149,7 +149,7 @@ mod tests {
         let bq_tmp = NamedTempFile::with_suffix(".cbq")?;
         encode(in_tmp.path(), bq_tmp.path())?;
 
-        for extra in [&[][..], &["-M", "2"][..]] {
+        for extra in [&[][..], &["-s", "2"][..]] {
             let rc_tmp = NamedTempFile::with_suffix(".cbq")?;
             revcomp(bq_tmp.path(), rc_tmp.path(), extra)?;
 
@@ -164,7 +164,7 @@ mod tests {
         Ok(())
     }
 
-    /// With `-M 1`/`-M 2`, only the targeted mate should be reverse complemented.
+    /// With `-s 1`/`-s 2`, only the targeted mate should be reverse complemented.
     #[test]
     fn test_revcomp_paired_single_mate() -> Result<()> {
         for (mode, mate_flag) in iproduct!(BinseqMode::enum_iter(), ["1", "2"]) {
@@ -181,7 +181,7 @@ mod tests {
             crate::commands::encode::run(&cmd)?;
 
             let rc_tmp = NamedTempFile::with_suffix(mode.extension())?;
-            revcomp(bq_tmp.path(), rc_tmp.path(), &["-M", mate_flag])?;
+            revcomp(bq_tmp.path(), rc_tmp.path(), &["-s", mate_flag])?;
 
             assert_eq!(
                 count_binseq(rc_tmp.path())?,

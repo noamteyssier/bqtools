@@ -15,12 +15,13 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `encode --meta KEY=VALUE` (repeatable) writes entries to the cbq metadata section. A `segments` entry (e.g. `segments=R1,R2,I1`) names the segments: `decode --prefix` and `grep --prefix` write `{prefix}_I1` etc. (invalid names fall back to `R1`..`RN` with a warning)
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 
-- `grep --seg/-s SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-s 1:ACGT`, `-s I1:ACGT`, `-s 1,3:ACGT`)
-- `--mate` (`decode`, `grep`, `sample`, `revcomp`, `verify`) selects any segments by index or name, as a comma list (`-m 3`, `-m R1,I1`); `both`/`all` keeps every segment
+- `grep -e/--pattern SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-e 1:ACGT`, `-e I1:ACGT`, `-e 1,3:ACGT`)
+- `-s/--seg` (`decode`, `grep`, `sample`, `revcomp`, `verify`) selects any segments by index or name, as a comma list (`-s 3`, `-s R1,I1`); `all` (the default) keeps every segment
 
 ### Changes
 
-- **Breaking:** `grep -r/--reg1`, `-R/--reg2`, and `grep`/`split --sfile`/`--xfile` are removed: use `-s 1:PATTERN`, `-s 2:PATTERN`, `--seg-file 1:PATH`, `--seg-file 2:PATH`
+- **Breaking:** `grep -r/--reg1`, `-R/--reg2`, and `grep`/`split --sfile`/`--xfile` are removed: use `-e 1:PATTERN`, `-e 2:PATTERN`, `--seg-file 1:PATH`, `--seg-file 2:PATH`
+- **Breaking:** `--mate` (`-m` in `decode`/`grep`/`sample`, `-M` in `revcomp`/`verify`) is now `-s/--seg`, and its `both` value is `all`. `verify --json` reports it as `seg`
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - `cat`, `sample`, `split` and `revcomp` write cbq with default codec settings, not the input's compression level

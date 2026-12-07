@@ -14,13 +14,12 @@ pub struct RevcompCommand {
     #[clap(flatten)]
     pub output: OutputBinseqInherited,
 
-    /// Which segment(s) to reverse complement: `both`/`all`, or a list like `1`, `2,I1`
+    /// Which segment(s) to reverse complement: `all`, or a list like `1`, `2,I1`
     ///
     /// Segments are 1-based indices or names from the file's `segments`
     /// metadata (`R1`, `R2`, ... when it has none). Defaults to every segment;
     /// ignored (with a warning) on single-end files, where the single read is
     /// always reverse complemented.
-    // `-M` rather than `-m` for consistency with `verify --mate`.
-    #[clap(short = 'M', long, default_value = "both")]
-    pub mate: SegmentSelect,
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 }

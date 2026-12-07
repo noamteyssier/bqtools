@@ -62,14 +62,13 @@ pub struct VerifyOptions {
     #[clap(long)]
     pub skip_flags: bool,
 
-    /// Which segment(s) to include in the checksum: `both`/`all`, or a list like `1`, `2,I1`
+    /// Which segment(s) to include in the checksum: `all`, or a list like `1`, `2,I1`
     ///
     /// Segments are 1-based indices or names from the file's `segments`
     /// metadata (`R1`, `R2`, ... when it has none). Selecting a segment the
     /// records do not have (e.g. `2` on single-end files) is an error.
-    // `-M` rather than `-m` for consistency with `revcomp --mate`.
-    #[clap(short = 'M', long, default_value = "both")]
-    pub mate: SegmentSelect,
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 
     /// Number of threads to use (0 = all CPUs)
     #[clap(short = 'T', long, default_value_t = 0)]
