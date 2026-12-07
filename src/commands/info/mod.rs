@@ -10,7 +10,7 @@ use log::warn;
 use serde::Serialize;
 use thousands::Separable;
 
-use crate::cli::InfoCommand;
+use crate::cli::{InfoCommand, InfoView};
 
 #[derive(Serialize)]
 struct BqInfo {
@@ -462,7 +462,7 @@ fn pprint_block_size(block_size: f64) -> String {
 
 pub fn run(args: &InfoCommand) -> Result<()> {
     // case for just CBQ with block headers
-    if args.opts.show_headers {
+    if args.opts.view == InfoView::Blocks {
         let mut num_ok = 0;
         for path in &args.input {
             // dispatch on detected format: the CBQ reader panics on other formats
@@ -489,7 +489,7 @@ pub fn run(args: &InfoCommand) -> Result<()> {
     }
 
     // record counts only: skip building the full info (index loading)
-    if args.opts.num {
+    if args.opts.view == InfoView::Num {
         let mut num_ok = 0;
         for path in &args.input {
             match BinseqReader::new(path.as_str()).and_then(|r| r.num_records()) {
@@ -522,16 +522,10 @@ pub fn run(args: &InfoCommand) -> Result<()> {
     if all_info.is_empty() {
         bail!("No input could be read as a BINSEQ file");
     }
-    if args.opts.json {
-        println!("{}", serde_json::to_string_pretty(&all_info)?);
-    } else if args.opts.show_index {
-        for info in all_info {
-            info.print_index();
-        }
-    } else {
-        for info in all_info {
-            info.tabular();
-        }
+    match args.opts.view {
+        InfoView::Json => println!("{}", serde_json::to_string_pretty(&all_info)?),
+        InfoView::Index => all_info.iter().for_each(BinseqInfo::print_index),
+        _ => all_info.iter().for_each(BinseqInfo::tabular),
     }
     Ok(())
 }
@@ -656,12 +650,19 @@ mod tests {
             let bq_tmp = NamedTempFile::with_suffix(mode.extension())?;
             encode(in_tmp.path(), bq_tmp.path())?;
 
-            for flags in [&[][..], &["--num"], &["--json"], &["--show-headers"]] {
-                // --show-headers only succeeds on CBQ; other formats must error, not panic
-                if flags == ["--show-headers"] && !matches!(mode, BinseqMode::Cbq) {
+            for flags in [
+                &[][..],
+                &["--view", "num"],
+                &["--view", "json"],
+                &["--view", "index"],
+                &["--view", "blocks"],
+            ] {
+                // blocks only succeeds on CBQ; other formats must error, not panic
+                if flags == ["--view", "blocks"] && !matches!(mode, BinseqMode::Cbq) {
                     let cmd = crate::cli::InfoCommand::try_parse_from([
                         "info",
-                        "--show-headers",
+                        "--view",
+                        "blocks",
                         bq_tmp.path().to_str().unwrap(),
                     ])?;
                     assert!(super::run(&cmd).is_err());

@@ -124,7 +124,7 @@ pub struct GrepArgs {
     ///
     /// DFA uses more memory, but is significantly faster. Only affects
     /// fixed-string (Aho-Corasick) matching.
-    #[clap(long)]
+    #[clap(long, hide = true)]
     pub no_dfa: bool,
 
     /// Use OR logic for multiple patterns (default: AND)

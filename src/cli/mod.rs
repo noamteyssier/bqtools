@@ -22,7 +22,7 @@ pub use formats::FileFormat;
 #[cfg(feature = "fuzzy")]
 pub use grep::FuzzyArgs;
 pub use grep::{GrepCommand, PatternFileArgs};
-pub use info::InfoCommand;
+pub use info::{InfoCommand, InfoView};
 pub use input::{InputBinseq, InputFile, MultiInputBinseq};
 pub use output::{
     output_mode, BinseqConfig, BinseqMode, OutputBinseq, OutputBinseqRewrite, OutputFile, SegRef,

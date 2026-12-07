@@ -16,21 +16,22 @@ pub struct InfoCommand {
 
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "INFO OPTIONS")]
-#[allow(clippy::struct_excessive_bools)]
 pub struct InfoOpts {
-    /// Print only the record count of each input, as `<count>\t<path>`
-    #[clap(short, long, conflicts_with_all=["json", "show_index", "show_headers"])]
-    pub num: bool,
+    /// What to print for each input
+    #[clap(long, value_enum, default_value = "summary")]
+    pub view: InfoView,
+}
 
-    /// Print file metadata as a JSON array (one object per input)
-    #[clap(short, long, conflicts_with_all=["show_index", "show_headers", "num"])]
-    pub json: bool,
-
-    /// Print the block index (VBQ/CBQ only; BQ files have no index)
-    #[clap(long, conflicts_with_all=["json", "show_headers", "num"])]
-    pub show_index: bool,
-
-    /// Print per-block headers in debug format (CBQ only; other inputs are skipped)
-    #[clap(long, conflicts_with_all=["json", "show_index", "num"])]
-    pub show_headers: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum InfoView {
+    /// File metadata and, for cbq, a composition table
+    Summary,
+    /// Only the record count, as `<count>\t<path>`
+    Num,
+    /// File metadata as a JSON array (one object per input)
+    Json,
+    /// The block index (vbq/cbq; bq files have no index)
+    Index,
+    /// A per-block table of codecs and sizes (cbq only; other inputs are skipped)
+    Blocks,
 }

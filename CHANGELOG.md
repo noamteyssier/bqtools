@@ -6,9 +6,9 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 
 ### Features
 
-- `info` on cbq shows a composition table: codec(s), stored and decoded size, compression ratio and share of the file for each attribute, plus overhead; `--json` adds `columns`, `file_size`, `other_bytes`, `overhead_bytes`, `writer` and `unknown_attributes`
+- `info` on cbq shows a composition table: codec(s), stored and decoded size, compression ratio and share of the file for each attribute, plus overhead; `--view json` adds `columns`, `file_size`, `other_bytes`, `overhead_bytes`, `writer` and `unknown_attributes`
 - `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
-- `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
+- `info --view blocks` (formerly `--show-headers`) prints a per-block table (codec, stored, decoded, ratio) instead of debug output
 - `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
 - cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment and `grep` writes every segment. `qc` reports every segment (`_R3` files, ...). `pipe` makes one FIFO per segment (`{R3}` in `-x`/`-X` templates)
 - `info` on cbq shows the segment count and the file's metadata section
@@ -26,6 +26,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - **Breaking:** `encode -A/--archive` is removed. The bq/vbq-only `--policy`, `--bitsize` and `--uncompressed` lose their short flags (`-p`, `-S`, `-u`) and are hidden from `--help`
 - **Breaking:** `split --basepath` is now `-o/--outdir`
 - **Breaking:** `encode -r/--recursive` and `--depth` are removed: list the files in a manifest instead, e.g. `encode -M <(find DIR -name '*.fq.gz')`
+- **Breaking:** `info --num`, `--json`, `--show-index` and `--show-headers` are replaced by `--view num|json|index|blocks` (default `summary`). `grep`/`split --no-dfa` is hidden from `--help`
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - **Breaking:** `cat`, `revcomp`, `sample` and `split` write cbq (with default codec settings) whatever the input mode, unless `-o` ends in `.bq`/`.vbq`, which needs input of that mode. `split` always writes cbq. `cat` accepts inputs of mixed modes that have the same segment count, and keeps qualities, headers and flags only if every input stores them

@@ -68,7 +68,7 @@ pub struct SplitOptions {
     /// Don't use Aho-Corasick DFA (slower, but lower memory)
     ///
     /// Only affects fixed-string (Aho-Corasick) matching.
-    #[clap(long)]
+    #[clap(long, hide = true)]
     pub no_dfa: bool,
 
     /// Number of threads to use (0 = all CPUs)
