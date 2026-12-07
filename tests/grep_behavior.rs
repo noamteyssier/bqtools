@@ -100,10 +100,18 @@ fn sorted_lines(s: &str) -> Vec<String> {
 fn expand(args: &[&str], backend: usize) -> Vec<String> {
     let mut out: Vec<String> = args
         .iter()
-        .map(|a| match a.strip_prefix('@') {
-            Some(p) if backend == 1 => format!("{}[{}]", &p[..p.len() - 1], &p[p.len() - 1..]),
-            Some(p) => p.to_string(),
-            None => a.to_string(),
+        .map(|a| {
+            // `SEG:@PATTERN` expands the pattern after the segment prefix
+            let (seg, a) = match a.split_once(":@") {
+                Some((seg, p)) => (format!("{seg}:"), format!("@{p}")),
+                None => (String::new(), (*a).to_string()),
+            };
+            let p = match a.strip_prefix('@') {
+                Some(p) if backend == 1 => format!("{}[{}]", &p[..p.len() - 1], &p[p.len() - 1..]),
+                Some(p) => p.to_string(),
+                None => a,
+            };
+            seg + &p
         })
         .collect();
     if backend == 2 {
@@ -148,15 +156,15 @@ fn record_selection() {
 
     // pattern sets: either / primary (-r) / extended (-R)
     m(p, &["@GATTA"], pair(&[1, 2]));
-    m(p, &["-r", "@GATTA"], pair(&[1]));
-    m(p, &["-R", "@GATTA"], pair(&[2]));
+    m(p, &["-s", "1:@GATTA"], pair(&[1]));
+    m(p, &["-s", "2:@GATTA"], pair(&[2]));
     m(p, &["@CCCCCCCC"], vec![]);
 
     // AND (default) vs OR across sets and within a set
-    m(p, &["-r", "@GATTA", "-R", "@CCCC"], pair(&[1]));
+    m(p, &["-s", "1:@GATTA", "-s", "2:@CCCC"], pair(&[1]));
     m(
         p,
-        &["-r", "@GATTA", "-R", "@CCCC", "--or-logic"],
+        &["-s", "1:@GATTA", "-s", "2:@CCCC", "--or-logic"],
         pair(&[1, 3]),
     );
     m(p, &["@GATT", "@CCCC"], pair(&[1]));
@@ -230,12 +238,12 @@ fn count_modes() {
     );
     m(
         p,
-        &["-P", "-r", "@AAAA", "-R", "@AAAA"],
+        &["-P", "-s", "1:@AAAA", "-s", "2:@AAAA"],
         &format!("{head}AAAA\t0\t0.0\nAAAA\t1\t0.25"),
     );
     m(
         p,
-        &["-P", "-r", "@GATTA", "-R", "@CCCC", "@TTTT"],
+        &["-P", "-s", "1:@GATTA", "-s", "2:@CCCC", "@TTTT"],
         &format!("{head}GATTA\t1\t0.25\nCCCC\t2\t0.5\nTTTT\t2\t0.5"),
     );
     m(
@@ -362,7 +370,7 @@ fn headers() {
 
     assert_eq!(g(&["-H", "r1"]), pair(&[1]));
     assert_eq!(g(&["-H", "-v", "r1"]), pair(&[0, 2, 3]));
-    assert_eq!(g(&["-H", "-r", "r[23]"]), pair(&[2, 3]));
+    assert_eq!(g(&["-H", "-s", "1:r[23]"]), pair(&[2, 3]));
     assert_eq!(fx.ok(false, &["-H", "-C", "r[12]"]), "2\n");
     assert_eq!(
         fx.ok(false, &["-H", "-P", "r1", "r2"]),
@@ -413,13 +421,14 @@ fn pattern_files() {
         fx.ok(false, &["-P", "--file", &txt]),
         format!("{head}GATTA\t2\t0.5\nCCCC\t2\t0.5\n")
     );
-    // --sfile / --xfile restrict to one mate
+    // --seg-file restricts to its segments
+    let (s1, s2) = (format!("1:{fa}"), format!("2:{fa}"));
     assert_eq!(
-        fx.ok(false, &["-P", "--sfile", &fa]),
+        fx.ok(false, &["-P", "--seg-file", &s1]),
         format!("{head}alpha\t1\t0.25\nbeta\t0\t0.0\n")
     );
     assert_eq!(
-        fx.ok(false, &["-P", "--xfile", &fa]),
+        fx.ok(false, &["-P", "--seg-file", &s2]),
         format!("{head}alpha\t1\t0.25\nbeta\t1\t0.25\n")
     );
     // CLI and file patterns are merged into one set
@@ -437,15 +446,21 @@ fn rejected_invocations() {
         assert!(!fx.run(single, &args).0, "grep {args:?} should fail");
     };
     fails(false, &[]); // no patterns
-    fails(false, &["-m", "1", "-R", "GATTA"]); // nothing left for mate 1
-    fails(false, &["-m", "2", "-r", "GATTA"]); // nothing left for mate 2
-    fails(true, &["-R", "GATTA"]); // no extended mate to search
-    fails(true, &["-r", "GATTA", "-R", "CCCC"]);
-    fails(true, &["-m", "1", "-R", "GATTA"]);
+    fails(false, &["-m", "1", "-s", "2:GATTA"]); // nothing left for mate 1
+    fails(false, &["-m", "2", "-s", "1:GATTA"]); // nothing left for mate 2
+    fails(true, &["-s", "2:GATTA"]); // no segment 2 to search
+    fails(true, &["-s", "1:GATTA", "-s", "2:CCCC"]);
+    fails(true, &["-m", "1", "-s", "2:GATTA"]);
+    fails(false, &["-s", "R9:GATTA"]); // unknown segment name
+    fails(false, &["-s", "0:GATTA"]); // indices are 1-based
+    fails(false, &["-s", "GATTA"]); // missing SEG:
     let xfile = fx.file("x.txt", "GATTA\n");
-    fails(true, &["--xfile", &xfile]);
-    // primary and either patterns stay valid on single-end input
-    assert_eq!(fx.ok(true, &["--sfile", &xfile]), "r1\tGATTACAGAT\n");
+    fails(true, &["--seg-file", &format!("2:{xfile}")]);
+    // segment-1 and any-segment patterns stay valid on single-end input
+    assert_eq!(
+        fx.ok(true, &["--seg-file", &format!("1:{xfile}")]),
+        "r1\tGATTACAGAT\n"
+    );
     fails(false, &["A("]); // invalid regex
     fails(false, &["--rc", "AC.GT"]); // rc needs fixed ACGT
     fails(false, &["-C", "-P", "GATTA"]); // exclusive modes
@@ -454,13 +469,13 @@ fn rejected_invocations() {
 }
 
 #[test]
-fn split_rejects_xfile_on_single_end() {
+fn split_rejects_missing_segment() {
     let f = Fixture::new();
     let x = f.file("x.txt", "GATTACAGAT\n");
     let out = Command::new(env!("CARGO_BIN_EXE_bqtools"))
         .args(["split"])
         .arg(&f.single)
-        .args(["-R", &x, "--basepath"])
+        .args(["--seg-file", &format!("2:{x}"), "--basepath"])
         .arg(f.dir.path().join("o"))
         .output()
         .unwrap();
@@ -503,7 +518,7 @@ fn three_segments() {
     let ok = Command::new(env!("CARGO_BIN_EXE_bqtools"))
         .arg("encode")
         .args(&ins)
-        .args(["--segments", "3", "-o"])
+        .args(["--segments", "3", "--meta", "segments=R1,R2,I1", "-o"])
         .arg(&triple)
         .status()
         .unwrap();
@@ -543,9 +558,18 @@ fn three_segments() {
     };
 
     assert_eq!(grep(&["@TGCAT"]), all(2));
-    assert_eq!(grep(&["-r", "@TGCAT"]), Vec::<String>::new());
-    assert_eq!(grep(&["-R", "@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-s", "1:@TGCAT"]), Vec::<String>::new());
+    assert_eq!(grep(&["-s", "2:@TGCAT"]), Vec::<String>::new());
     assert_eq!(grep(&["-m", "1", "@GATTA"]), mate(&R1, &[1]));
+    // segments by index, by metadata name, and as lists
+    for seg in ["3", "I1", "1,3", "R2,I1"] {
+        assert_eq!(grep(&["-s", &format!("{seg}:@TGCAT")]), all(2), "{seg}");
+    }
+    assert_eq!(grep(&["-m", "I1", "@TGCAT"]), ["r2\tTGCATG"]);
+    assert_eq!(
+        grep(&["-m", "R1,I1", "@GATTA"]),
+        sorted_lines("r1\tGATTACAGAT\nr1\tACACAC\n")
+    );
     assert_eq!(grep(&["-C", "@ACAC"]), ["3"]);
     assert_eq!(
         grep(&["-P", "@TGCAT"]),

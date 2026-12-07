@@ -10,12 +10,17 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` shows the library that wrote a cbq file and warns about attributes written by a newer binseq
 - `info --show-headers` prints a per-block table (codec, stored, decoded, ratio) instead of debug output
 - `encode --quality-codec auto|zstd|phrase|trie` and `--header-codec auto|zstd|nametok` choose cbq column codecs
-- cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment (`-r`/`-R` stay on R1/R2) and `grep` writes every segment. `qc` reports every segment (`_R3` files, ...). `pipe` makes one FIFO per segment (`{R3}` in `-x`/`-X` templates)
+- cbq records can hold up to 8 segments (e.g. R1, R2 and index reads): `encode --segments N` takes N files per record, or N consecutive records with `-I`. `decode --prefix` writes one file per segment (`_R1` .. `_RN`), and `cat`, `sample`, `split`, `revcomp` and `verify` keep every segment. `grep` and `split` match positional patterns in any segment and `grep` writes every segment. `qc` reports every segment (`_R3` files, ...). `pipe` makes one FIFO per segment (`{R3}` in `-x`/`-X` templates)
 - `info` on cbq shows the segment count and the file's metadata section
 - `encode --meta KEY=VALUE` (repeatable) writes entries to the cbq metadata section. A `segments` entry (e.g. `segments=R1,R2,I1`) names the segments: `decode --prefix` and `grep --prefix` write `{prefix}_I1` etc. (invalid names fall back to `R1`..`RN` with a warning)
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 
+- `grep --seg/-s SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-s 1:ACGT`, `-s I1:ACGT`, `-s 1,3:ACGT`)
+- `--mate` (`decode`, `grep`, `sample`, `revcomp`, `verify`) selects any segments by index or name, as a comma list (`-m 3`, `-m R1,I1`); `both`/`all` keeps every segment
+
 ### Changes
+
+- **Breaking:** `grep -r/--reg1`, `-R/--reg2`, and `grep`/`split --sfile`/`--xfile` are removed: use `-s 1:PATTERN`, `-s 2:PATTERN`, `--seg-file 1:PATH`, `--seg-file 2:PATH`
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - `cat`, `sample`, `split` and `revcomp` write cbq with default codec settings, not the input's compression level

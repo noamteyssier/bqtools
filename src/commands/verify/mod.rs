@@ -2,11 +2,13 @@ mod processor;
 
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
-use clap::ValueEnum;
 use log::warn;
 use serde::Serialize;
 
-use crate::cli::{InputBinseq, Mate, VerifyCommand, VerifyOptions};
+use crate::{
+    cli::{InputBinseq, VerifyCommand, VerifyOptions},
+    commands::utils::segment_labels,
+};
 use processor::{FieldMask, VerifyProcessor};
 
 /// Whether `reader`'s underlying file actually stores per-record headers.
@@ -66,12 +68,11 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         span: args.span,
     };
     let reader = input.reader()?;
-    if args.opts.mate == Mate::Two && reader.num_segments() < 2 {
-        bail!(
-            "`--mate/-M 2` was requested but `{path}` is single-channel (no extended/mate-2 \
-             sequence); the checksum would be computed over no fields"
-        );
-    }
+    let mask = args
+        .opts
+        .mate
+        .strict_mask(&segment_labels(&reader))
+        .map_err(|e| anyhow::anyhow!("`--mate/-M {}` on `{path}`: {e}", args.opts.mate))?;
 
     let (stored_qual, stored_flags) = match &reader {
         BinseqReader::Bq(_) => (false, false),
@@ -92,7 +93,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         );
     }
 
-    let processor = VerifyProcessor::new(fields, args.opts.mate);
+    let processor = VerifyProcessor::new(fields, mask);
 
     let range = input.range(reader.num_records()?)?;
     crate::commands::utils::process(reader, processor.clone(), args.opts.threads, range)?;
@@ -101,13 +102,7 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         path: path.to_string(),
         algorithm: "xxh3-64/wrapping-sum",
         fields: field_labels(fields),
-        mate: args
-            .opts
-            .mate
-            .to_possible_value()
-            .unwrap()
-            .get_name()
-            .to_string(),
+        mate: args.opts.mate.to_string(),
         num_records: processor.num_records(),
         checksum: format!("{:016x}", processor.checksum()),
     })

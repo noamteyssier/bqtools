@@ -9,7 +9,7 @@ use std::{
 
 use binseq::{BinseqRecord, BinseqWriter, ParallelProcessor, SequencingSegment};
 
-use crate::{cli::Mate, commands::utils::with_segments};
+use crate::commands::utils::with_segments;
 
 /// Reverse complements a nucleotide sequence buffer in place.
 ///
@@ -46,8 +46,8 @@ fn orient<'a>(
 }
 
 pub struct RevCompProcessor<W: Write + Send> {
-    /// Which mate(s) to reverse complement
-    mate: Mate,
+    /// Which segments to reverse complement
+    mask: Arc<[bool]>,
 
     /// Thread-local writer for the processor
     t_writer: BinseqWriter<Vec<u8>>,
@@ -61,7 +61,7 @@ pub struct RevCompProcessor<W: Write + Send> {
 impl<W: Write + Send> Clone for RevCompProcessor<W> {
     fn clone(&self) -> Self {
         Self {
-            mate: self.mate,
+            mask: Arc::clone(&self.mask),
             t_writer: self.t_writer.clone(),
             t_count: 0,
             writer: self.writer.clone(),
@@ -70,10 +70,10 @@ impl<W: Write + Send> Clone for RevCompProcessor<W> {
     }
 }
 impl<W: Write + Send> RevCompProcessor<W> {
-    pub fn new(writer: BinseqWriter<W>, mate: Mate) -> binseq::Result<Self> {
+    pub fn new(writer: BinseqWriter<W>, mask: Vec<bool>) -> binseq::Result<Self> {
         let t_writer = writer.new_headless_buffer()?;
         Ok(Self {
-            mate,
+            mask: mask.into(),
             t_writer,
             t_count: 0,
             writer: Arc::new(Mutex::new(writer)),
@@ -96,11 +96,7 @@ impl<W: Write + Send> ParallelProcessor for RevCompProcessor<W> {
         let oriented: Vec<_> = record
             .segments()
             .map(|seg| {
-                let rc = match self.mate {
-                    Mate::One => seg.index() == 0,
-                    Mate::Two => seg.index() == 1,
-                    Mate::Both => true,
-                };
+                let rc = self.mask[seg.index()];
                 orient(seg.seq(), has_quality.then(|| seg.qual()), rc)
             })
             .collect();

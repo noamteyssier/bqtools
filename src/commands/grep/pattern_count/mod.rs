@@ -63,7 +63,7 @@ mod pattern_count_tests {
         pat: PatternCollection,
         invert: bool,
     ) -> Result<PatternCounter> {
-        let sets = PatternSets { pat1, pat2, pat };
+        let sets = PatternSets::mates(pat1, pat2, pat);
         Ok(PatternCounter::new(engine(&sets)?, &sets, invert))
     }
 

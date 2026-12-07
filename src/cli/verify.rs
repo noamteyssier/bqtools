@@ -1,6 +1,6 @@
 use clap::Parser;
 
-use super::{input::Span, Mate};
+use super::{input::Span, SegmentSelect};
 
 /// Compute an order-independent checksum over a BINSEQ file.
 ///
@@ -62,14 +62,14 @@ pub struct VerifyOptions {
     #[clap(long)]
     pub skip_flags: bool,
 
-    /// Which mate(s) to include in the checksum for paired records
+    /// Which segment(s) to include in the checksum: `both`/`all`, or a list like `1`, `2,I1`
     ///
-    /// `1` and `both` work on single-end files (both resolve to the primary
-    /// channel, which always exists). `2` errors on single-end files, since
-    /// there is no extended/mate-2 channel to checksum.
+    /// Segments are 1-based indices or names from the file's `segments`
+    /// metadata (`R1`, `R2`, ... when it has none). Selecting a segment the
+    /// records do not have (e.g. `2` on single-end files) is an error.
     // `-M` rather than `-m` for consistency with `revcomp --mate`.
     #[clap(short = 'M', long, default_value = "both")]
-    pub mate: Mate,
+    pub mate: SegmentSelect,
 
     /// Number of threads to use (0 = all CPUs)
     #[clap(short = 'T', long, default_value_t = 0)]

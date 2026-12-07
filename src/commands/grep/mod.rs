@@ -7,32 +7,23 @@ mod range;
 pub use engine::{Engine, Spans};
 use filter::FilterProcessor;
 use pattern_count::{PatternCountProcessor, PatternCounter};
-pub use patterns::{Pattern, PatternCollection, PatternSets};
+pub use patterns::{Pattern, PatternCollection, PatternSets, Target};
 pub use range::SimpleRange;
 
 use super::decode::build_writer;
 use crate::{
-    cli::{FileFormat, GrepCommand, Mate},
-    commands::decode::SplitWriter,
+    cli::{FileFormat, GrepCommand},
+    commands::{decode::SplitWriter, utils::segment_labels},
 };
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use binseq::{cbq, prelude::*};
 
-fn load_patterns(args: &GrepCommand, paired: bool) -> Result<PatternSets> {
-    let mut patterns = PatternSets {
-        pat1: args.grep.patterns_m1()?,
-        pat2: args.grep.patterns_m2()?,
-        pat: args.grep.patterns()?,
-    };
-    // `--mate` is meaningless on single-end files (and `-m 2` would route every
-    // pattern to the empty extended sequence), and extended-only patterns can
-    // never match, so single-end input never carries an extended pattern set.
-    if paired {
-        patterns.redistribute(args.output.mate)?;
-    } else if !patterns.pat2.is_empty() {
-        bail!("-R/--xfile patterns require paired input");
-    }
+/// Every pattern with its target segments, restricted to the `--mate`
+/// selection `mask`. `labels` names the file's segments.
+fn load_patterns(args: &GrepCommand, labels: &[String], mask: &[bool]) -> Result<PatternSets> {
+    let mut patterns = args.grep.pattern_sets(labels)?;
+    patterns.restrict(mask)?;
     if args.grep.rc {
         patterns.reverse_complement()?;
     }
@@ -67,12 +58,12 @@ fn build_engine(args: &GrepCommand, patterns: &PatternSets, and_logic: bool) -> 
 fn run_pattern_count(
     args: &GrepCommand,
     reader: BinseqReader,
+    patterns: &PatternSets,
     range: std::ops::Range<usize>,
 ) -> Result<()> {
-    let patterns = load_patterns(args, reader.num_segments() > 1)?;
     let counter = PatternCounter::new(
-        build_engine(args, &patterns, false)?,
-        &patterns,
+        build_engine(args, patterns, false)?,
+        patterns,
         args.grep.invert,
     );
     let proc = PatternCountProcessor::new(
@@ -90,15 +81,15 @@ fn run_grep(
     reader: BinseqReader,
     writer: SplitWriter,
     format: FileFormat,
-    mate: Option<Mate>,
+    patterns: &PatternSets,
+    mask: Vec<bool>,
     range: std::ops::Range<usize>,
 ) -> Result<()> {
     let count = args.grep.count || args.grep.frac;
-    let patterns = load_patterns(args, reader.num_segments() > 1)?;
     // AND vs OR logic is only meaningful when combining 2+ patterns
     let and_logic = args.grep.and_logic() && patterns.len() > 1;
     let proc = FilterProcessor::new(
-        build_engine(args, &patterns, and_logic)?,
+        build_engine(args, patterns, and_logic)?,
         and_logic,
         args.grep.invert,
         count,
@@ -107,7 +98,7 @@ fn run_grep(
         args.grep.header,
         writer,
         format,
-        mate,
+        mask,
         args.should_color(),
     );
 
@@ -136,17 +127,15 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     let mut reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
     count_only_decode(args, &mut reader);
+    let labels = segment_labels(&reader);
+    let mask = args.output.mate.mask(&labels)?;
+    let patterns = load_patterns(args, &labels, &mask)?;
     if args.grep.pattern_count {
-        return run_pattern_count(args, reader, range);
+        return run_pattern_count(args, reader, &patterns, range);
     }
     let format = args.output.format()?;
     let writer = build_writer(&args.output, format, &reader)?;
-    let mate = if reader.num_segments() > 1 {
-        Some(args.output.mate)
-    } else {
-        None
-    };
-    run_grep(args, reader, writer, format, mate, range)
+    run_grep(args, reader, writer, format, &patterns, mask, range)
 }
 
 #[cfg(test)]
@@ -412,7 +401,7 @@ mod tests {
         Ok(())
     }
 
-    /// `-r`/`-R`/positional `--header` patterns must match the primary
+    /// `-s 1:`/`-s 2:`/positional `--header` patterns must match the primary
     /// header, extended header, and either header respectively — and must
     /// NOT cross-match the other mate's header.
     #[test]
@@ -434,7 +423,7 @@ mod tests {
 
         // Counts matched pairs. `--mate` (unset here, defaults to `both`)
         // also controls which mate's patterns are searched (see
-        // `redistribute_patterns`), so it must stay unset to test `-r`/`-R`
+        // `PatternSets::restrict`), so it must stay unset to test `-s 1:`/`-s 2:`
         // independently; instead, matched pairs are written interleaved
         // (both mates per match) and the record count is halved.
         let run = |extra: &[&str]| -> Result<usize> {
@@ -455,28 +444,28 @@ mod tests {
             Ok(records / 2)
         };
 
-        // `-r` searches the primary header only.
+        // `-s 1:` searches the primary header only.
         assert_eq!(
-            run(&["-r", "primary_B"])?,
+            run(&["-s", "1:primary_B"])?,
             1,
-            "-r should match the primary header it names"
+            "-s 1: should match the primary header it names"
         );
         assert_eq!(
-            run(&["-r", "extended_X"])?,
+            run(&["-s", "1:extended_X"])?,
             0,
-            "-r must not match the extended header"
+            "-s 1: must not match the extended header"
         );
 
-        // `-R` searches the extended header only.
+        // `-s 2:` searches the extended header only.
         assert_eq!(
-            run(&["-R", "extended_Z"])?,
+            run(&["-s", "2:extended_Z"])?,
             1,
-            "-R should match the extended header it names"
+            "-s 2: should match the extended header it names"
         );
         assert_eq!(
-            run(&["-R", "primary_A"])?,
+            run(&["-s", "2:primary_A"])?,
             0,
-            "-R must not match the primary header"
+            "-s 2: must not match the primary header"
         );
 
         // A positional (either) pattern matches against whichever header

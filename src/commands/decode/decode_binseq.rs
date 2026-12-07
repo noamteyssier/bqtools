@@ -7,7 +7,7 @@ use rand::{RngExt, SeedableRng};
 use std::sync::Mutex;
 
 use super::{fill_qual, Batch, SeqRead, SplitWriter};
-use crate::cli::{FileFormat, Mate};
+use crate::cli::FileFormat;
 
 /// A struct for decoding BINSEQ data back to FASTQ format.
 #[derive(Clone)]
@@ -22,7 +22,8 @@ pub struct Decoder {
 
     /// Options
     format: FileFormat,
-    mate: Mate,
+    /// Segments to write
+    mask: Vec<bool>,
     /// Optional keep-filter
     sample: Option<Sample>,
 
@@ -35,7 +36,7 @@ impl Decoder {
     pub fn new(
         writer: SplitWriter,
         format: FileFormat,
-        mate: Mate,
+        mask: Vec<bool>,
         sample: Option<Sample>,
     ) -> Self {
         Decoder {
@@ -43,7 +44,7 @@ impl Decoder {
             local_count: 0,
             qual: Vec::new(),
             format,
-            mate,
+            mask,
             sample,
             global_writer: Arc::new(Mutex::new(writer)),
             num_records: Arc::new(AtomicUsize::new(0)),
@@ -107,12 +108,7 @@ impl ParallelProcessor for Decoder {
         let has_quality = record.has_quality();
         for seg in record.segments() {
             let i = seg.index();
-            let selected = match self.mate {
-                Mate::Both => true,
-                Mate::One => i == 0,
-                Mate::Two => i == 1,
-            };
-            if !selected {
+            if !self.mask[i] {
                 continue;
             }
             let qual = if has_quality {

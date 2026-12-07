@@ -5,8 +5,6 @@ use std::sync::Arc;
 use binseq::{BinseqRecord, ParallelProcessor};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::cli::Mate;
-
 /// Which record fields feed into the per-record hash.
 // Each field is an independent inclusion toggle, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
@@ -44,16 +42,11 @@ fn write_field<H: Hasher>(hasher: &mut H, data: &[u8]) {
 /// synthesized string derived from the record's position in that case, and
 /// hashing it would leak record order into the checksum. See
 /// [`super::reader_has_headers`].
-fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mate: Mate) -> u64 {
+fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mask: &[bool]) -> u64 {
     let mut hasher = Xxh3::new();
 
     for seg in record.segments() {
-        let included = match mate {
-            Mate::One => seg.index() == 0,
-            Mate::Two => seg.index() == 1,
-            Mate::Both => true,
-        };
-        if !included {
+        if !mask[seg.index()] {
             continue;
         }
         if fields.seq {
@@ -78,7 +71,7 @@ fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mate: Mate) -> u6
 pub struct VerifyProcessor {
     /// Which fields (and mate(s)) feed into each record's hash.
     fields: FieldMask,
-    mate: Mate,
+    mask: Arc<[bool]>,
 
     /// Thread-local partial sum/count, merged into the shared totals on each batch.
     /// (Per-record atomic adds contend badly across threads.)
@@ -95,16 +88,17 @@ impl Clone for VerifyProcessor {
             t_checksum: 0,
             t_count: 0,
             total: self.total.clone(),
+            mask: Arc::clone(&self.mask),
             ..*self
         }
     }
 }
 
 impl VerifyProcessor {
-    pub fn new(fields: FieldMask, mate: Mate) -> Self {
+    pub fn new(fields: FieldMask, mask: Vec<bool>) -> Self {
         Self {
             fields,
-            mate,
+            mask: mask.into(),
             t_checksum: 0,
             t_count: 0,
             total: Arc::default(),
@@ -124,7 +118,7 @@ impl ParallelProcessor for VerifyProcessor {
     fn process_record<R: BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
         self.t_checksum =
             self.t_checksum
-                .wrapping_add(hash_record(&record, self.fields, self.mate));
+                .wrapping_add(hash_record(&record, self.fields, &self.mask));
         self.t_count += 1;
         Ok(())
     }
@@ -223,8 +217,8 @@ mod tests {
         let r1 = record(b"ACGT", b"read1", Some(3));
         let r2 = record(b"ACGT", b"read1", Some(3));
         assert_eq!(
-            hash_record(&r1, ALL_FIELDS, Mate::Both),
-            hash_record(&r2, ALL_FIELDS, Mate::Both)
+            hash_record(&r1, ALL_FIELDS, &[true]),
+            hash_record(&r2, ALL_FIELDS, &[true])
         );
     }
 
@@ -233,8 +227,8 @@ mod tests {
         let r1 = record(b"ACGT", b"read1", Some(3));
         let r2 = record(b"TTTT", b"read1", Some(3));
         assert_ne!(
-            hash_record(&r1, ALL_FIELDS, Mate::Both),
-            hash_record(&r2, ALL_FIELDS, Mate::Both)
+            hash_record(&r1, ALL_FIELDS, &[true]),
+            hash_record(&r2, ALL_FIELDS, &[true])
         );
     }
 
@@ -252,8 +246,8 @@ mod tests {
             flags: false,
         };
         assert_ne!(
-            hash_record(&a, fields, Mate::Both),
-            hash_record(&b, fields, Mate::Both)
+            hash_record(&a, fields, &[true]),
+            hash_record(&b, fields, &[true])
         );
     }
 
@@ -276,13 +270,13 @@ mod tests {
             ..fields
         };
         assert_eq!(
-            hash_record(&with_none, fields, Mate::Both),
-            hash_record(&with_none, no_flags, Mate::Both),
+            hash_record(&with_none, fields, &[true]),
+            hash_record(&with_none, no_flags, &[true]),
             "a record with no flag should hash the same whether or not flags are included"
         );
         assert_ne!(
-            hash_record(&with_none, fields, Mate::Both),
-            hash_record(&with_zero, fields, Mate::Both),
+            hash_record(&with_none, fields, &[true]),
+            hash_record(&with_zero, fields, &[true]),
             "a record that does carry a flag must still change the hash"
         );
     }
@@ -297,12 +291,12 @@ mod tests {
 
         let forward: Wrapping<u64> = records
             .iter()
-            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, Mate::Both)))
+            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, &[true])))
             .sum();
         let reversed: Wrapping<u64> = records
             .iter()
             .rev()
-            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, Mate::Both)))
+            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, &[true])))
             .sum();
 
         assert_eq!(forward, reversed);

@@ -1,9 +1,9 @@
 //! Pattern matching shared by grep, `grep -P` and split.
 //!
-//! Patterns come in three sets: primary-only (segment 0), extended-only
-//! (segment 1) and either (any segment). They are numbered consecutively in that
-//! order, and [`Engine::hit`] sets the bit of every pattern found in a record,
-//! given as one sequence per segment.
+//! Patterns come in sets, each searched in its target segments (see
+//! [`PatternSets`]). They are numbered consecutively across the sets, and
+//! [`Engine::hit`] sets the bit of every pattern found in a record, given as
+//! one sequence per segment.
 
 use aho_corasick::AhoCorasick;
 use anyhow::Result;
@@ -11,7 +11,7 @@ use fixedbitset::FixedBitSet;
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
-use super::PatternSets;
+use super::{PatternSets, Target};
 #[cfg(feature = "fuzzy")]
 use crate::commands::utils::build_fuzzy_searcher;
 use crate::commands::utils::corasick_builder;
@@ -124,18 +124,18 @@ impl Set {
 impl Set {
     /// Whether every pattern of the set (`range` of the global numbering) is
     /// found in at least one of `seqs`. Regex stops at the first missing pattern.
-    fn scan_all(
+    fn scan_all<'s>(
         &mut self,
-        seqs: &[&[u8]],
+        seqs: impl Iterator<Item = &'s [u8]> + Clone,
         range: std::ops::Range<usize>,
         bits: &mut FixedBitSet,
     ) -> bool {
         if let Set::Regex(regexes) = self {
             return regexes
                 .iter()
-                .all(|re| seqs.iter().any(|s| !s.is_empty() && re.is_match(s)));
+                .all(|re| seqs.clone().any(|s| !s.is_empty() && re.is_match(s)));
         }
-        for seq in seqs.iter().filter(|s| !s.is_empty()) {
+        for seq in seqs.filter(|s| !s.is_empty()) {
             self.scan(seq, range.start, bits, None);
         }
         range.into_iter().all(|idx| bits.contains(idx))
@@ -161,12 +161,13 @@ impl Set {
     }
 }
 
-/// Finds which of the three pattern sets' patterns occur in a record.
+/// Finds which patterns of the pattern sets occur in a record.
 #[derive(Clone)]
 pub struct Engine {
-    sets: [Set; 3],
+    /// Each set with the segments it is searched in
+    sets: Vec<(Target, Set)>,
     /// Global pattern index of the first pattern in each set
-    offsets: [usize; 3],
+    offsets: Vec<usize>,
     /// Total number of patterns
     len: usize,
 }
@@ -175,12 +176,18 @@ impl Engine {
         patterns: &PatternSets,
         mut compile: impl FnMut(&super::PatternCollection) -> Result<Set>,
     ) -> Result<Self> {
-        let [p1, p2, p] = patterns.each();
-        Ok(Self {
-            sets: [compile(p1)?, compile(p2)?, compile(p)?],
-            offsets: [0, p1.len(), p1.len() + p2.len()],
-            len: patterns.len(),
-        })
+        let mut offsets = Vec::new();
+        let mut len = 0;
+        let sets = patterns
+            .0
+            .iter()
+            .map(|set| {
+                offsets.push(len);
+                len += set.patterns.len();
+                Ok((set.target.clone(), compile(&set.patterns)?))
+            })
+            .collect::<Result<_>>()?;
+        Ok(Self { sets, offsets, len })
     }
 
     /// Fixed-string matching.
@@ -219,28 +226,31 @@ impl Engine {
     /// Whether any pattern occurs in the record, searched like [`Self::hit`]
     /// but stopping at the first hit.
     pub fn any(&mut self, seqs: &[&[u8]]) -> bool {
-        let [s1, s2, s] = &mut self.sets;
-        seqs.iter().enumerate().any(|(i, seq)| {
-            !seq.is_empty()
-                && (match i {
-                    0 => s1.scan_any(seq),
-                    1 => s2.scan_any(seq),
-                    _ => false,
-                } || s.scan_any(seq))
+        self.sets.iter_mut().any(|(target, set)| {
+            seqs.iter()
+                .enumerate()
+                .any(|(i, seq)| !seq.is_empty() && target.contains(i) && set.scan_any(seq))
         })
     }
 
-    /// Whether every pattern occurs in the record (an either-pattern in any
-    /// segment), searched like [`Self::hit`] but giving up at the first
+    /// Whether every pattern occurs in the record (each in one of its target
+    /// segments), searched like [`Self::hit`] but giving up at the first
     /// missing pattern where the backend allows. `bits` is scratch space from
     /// [`Self::bitset`].
     pub fn all(&mut self, seqs: &[&[u8]], bits: &mut FixedBitSet) -> bool {
         bits.clear();
-        let [s1, s2, s] = &mut self.sets;
-        let [o1, o2, o] = self.offsets;
-        s1.scan_all(seqs.get(..1).unwrap_or_default(), o1..o2, bits)
-            && s2.scan_all(seqs.get(1..2).unwrap_or_default(), o2..o, bits)
-            && s.scan_all(seqs, o..self.len, bits)
+        let ends = self.offsets.iter().skip(1).copied().chain([self.len]);
+        self.sets
+            .iter_mut()
+            .zip(self.offsets.iter().copied().zip(ends))
+            .all(|((target, set), (start, end))| {
+                let targeted = seqs
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| target.contains(*i))
+                    .map(|(_, seq)| *seq);
+                set.scan_all(targeted, start..end, bits)
+            })
     }
 
     /// An empty bitset with one bit per pattern, for [`Self::hit`].
@@ -249,24 +259,20 @@ impl Engine {
     }
 
     /// Sets a bit in `bits` for every pattern found in `seqs` (one sequence per
-    /// segment): primary-only patterns are searched in segment 0, extended-only
-    /// in segment 1, and either-patterns in every segment. Empty sequences are
-    /// skipped. When `spans` is given, hit positions (relative to each
+    /// segment), each set searched only in its target segments. Empty sequences
+    /// are skipped. When `spans` is given, hit positions (relative to each
     /// sequence) are appended to it, per segment.
     pub fn hit(&mut self, seqs: &[&[u8]], bits: &mut FixedBitSet, mut spans: Option<&mut Spans>) {
         if let Some(spans) = spans.as_deref_mut() {
             spans.reset(seqs.len());
         }
-        let [s1, s2, s] = &mut self.sets;
-        let [o1, o2, o] = self.offsets;
         for (i, seq) in seqs.iter().enumerate().filter(|(_, seq)| !seq.is_empty()) {
-            let mut sp = spans.as_deref_mut().map(|spans| &mut spans.0[i]);
-            match i {
-                0 => s1.scan(seq, o1, bits, sp.as_deref_mut()),
-                1 => s2.scan(seq, o2, bits, sp.as_deref_mut()),
-                _ => {}
+            for ((target, set), &offset) in self.sets.iter_mut().zip(&self.offsets) {
+                if target.contains(i) {
+                    let sp = spans.as_deref_mut().map(|spans| &mut spans.0[i]);
+                    set.scan(seq, offset, bits, sp);
+                }
             }
-            s.scan(seq, o, bits, sp);
         }
     }
 }
@@ -289,11 +295,7 @@ mod tests {
     }
 
     fn sets(pat1: &[&str], pat2: &[&str], pat: &[&str]) -> PatternSets {
-        PatternSets {
-            pat1: pc(pat1),
-            pat2: pc(pat2),
-            pat: pc(pat),
-        }
+        PatternSets::mates(pc(pat1), pc(pat2), pc(pat))
     }
 
     /// Every backend, exact matching. Fuzzy needs uniform lengths per set.

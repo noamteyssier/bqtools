@@ -49,7 +49,7 @@ mod matcher_unit_tests {
             offset: usize,
             make: impl Fn(&PatternSets) -> Result<Engine>,
         ) -> Result<Self> {
-            let only = |pat1, pat2, pat| make(&PatternSets { pat1, pat2, pat });
+            let only = |pat1, pat2, pat| make(&PatternSets::mates(pat1, pat2, pat));
             let empty = || PatternCollection::default();
             Ok(Self {
                 primary: only(pat1, empty(), empty())?,

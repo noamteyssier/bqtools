@@ -1,5 +1,5 @@
 use crate::{
-    cli::{FileFormat, Mate},
+    cli::FileFormat,
     commands::{
         decode::{fill_qual, Batch, SeqRead, SplitWriter},
         grep::{Engine, SimpleRange, Spans},
@@ -55,7 +55,8 @@ pub struct FilterProcessor {
 
     /// Write Options
     format: FileFormat,
-    mate: Option<Mate>,
+    /// Segments to write
+    mask: Vec<bool>,
 
     /// Global values
     global_writer: Arc<Mutex<SplitWriter>>,
@@ -75,7 +76,7 @@ impl FilterProcessor {
         header: bool,
         writer: SplitWriter,
         format: FileFormat,
-        mate: Option<Mate>,
+        mask: Vec<bool>,
         color: bool,
     ) -> Self {
         Self {
@@ -93,7 +94,7 @@ impl FilterProcessor {
             range,
             header,
             format,
-            mate,
+            mask,
             global_writer: Arc::new(Mutex::new(writer)),
             local_count: 0,
             local_total: 0,
@@ -169,12 +170,7 @@ impl ParallelProcessor for FilterProcessor {
         let has_quality = record.has_quality();
         for seg in record.segments() {
             let i = seg.index();
-            let selected = match self.mate {
-                None | Some(Mate::Both) => true,
-                Some(Mate::One) => i == 0,
-                Some(Mate::Two) => i == 1,
-            };
-            if !selected {
+            if !self.mask[i] {
                 continue;
             }
             let qual = if has_quality {

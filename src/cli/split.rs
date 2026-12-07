@@ -12,7 +12,7 @@ use super::{InputBinseq, PatternFileArgs};
 /// an alias share a file. Records matching no alias, or more than one, go to
 /// the unmatched file.
 #[derive(Parser, Debug)]
-#[clap(group = clap::ArgGroup::new("pattern_files").args(["file", "sfile", "xfile"]).required(true).multiple(true))]
+#[clap(group = clap::ArgGroup::new("pattern_files").args(["file", "seg_file"]).required(true).multiple(true))]
 pub struct SplitCommand {
     #[clap(flatten)]
     pub input: InputBinseq,

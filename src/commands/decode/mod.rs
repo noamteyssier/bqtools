@@ -1,7 +1,7 @@
 mod decode_binseq;
 mod utils;
 
-use crate::cli::{DecodeCommand, FileFormat, InputBinseq, Mate, OutputFile};
+use crate::cli::{DecodeCommand, FileFormat, InputBinseq, OutputFile};
 pub use decode_binseq::{Decoder, Sample};
 pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 
@@ -9,7 +9,7 @@ use anyhow::{bail, Result};
 use binseq::BinseqReader;
 
 use crate::commands::utils::segment_labels;
-use log::{info, warn};
+use log::info;
 
 /// A writer for the records of `reader`: one file per segment with `--prefix`, named
 /// after [`segment_labels`].
@@ -23,17 +23,12 @@ pub fn build_writer(
         if num_segments < 2 {
             bail!("Cannot split single-segment records into separate files");
         }
-        if args.mate != Mate::Both {
-            bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate 1|2`");
+        if !args.mate.is_all() {
+            bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate`");
         }
         let labels = segment_labels(reader);
         Ok(SplitWriter::Split(args.as_split_writers(format, &labels)?))
     } else {
-        if num_segments < 2 && args.mate != Mate::Both {
-            warn!("Ignoring `--mate/-m` flag as only single channel found in file");
-        }
-
-        // Interleaved writer
         Ok(SplitWriter::Interleaved {
             inner: args.as_writer()?,
         })
@@ -50,12 +45,8 @@ pub fn run_with(
     let range = input.range(reader.num_records()?)?;
     let format = output.format()?;
     let writer = build_writer(output, format, &reader)?;
-    let mate = if reader.num_segments() > 1 {
-        output.mate
-    } else {
-        Mate::One
-    };
-    let proc = Decoder::new(writer, format, mate, sample(range.clone()));
+    let mask = output.mate.mask(&segment_labels(&reader))?;
+    let proc = Decoder::new(writer, format, mask, sample(range.clone()));
     crate::commands::utils::process(reader, proc.clone(), output.threads(), range)?;
     Ok(proc)
 }

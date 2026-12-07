@@ -108,11 +108,7 @@ mod tests {
     }
 
     fn sets(p1: &PatternCollection, p2: &PatternCollection, p: &PatternCollection) -> PatternSets {
-        PatternSets {
-            pat1: p1.clone(),
-            pat2: p2.clone(),
-            pat: p.clone(),
-        }
+        PatternSets::mates(p1.clone(), p2.clone(), p.clone())
     }
 
     fn ac(p1: &PatternCollection, p2: &PatternCollection, p: &PatternCollection) -> Splitter {
