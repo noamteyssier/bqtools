@@ -18,7 +18,7 @@ bqtools verify roundtrip.cbq
 
 ```bash
 bqtools encode ./run/*.fastq.gz --paired
-bqtools info ./run/*.cbq --num | awk '{s += $1} END {print s}'
+bqtools info ./run/*.cbq --view num | awk '{s += $1} END {print s}'
 ```
 
 ## Subsample, then search
@@ -36,7 +36,7 @@ bqtools grep sub.cbq --seg-file 1:patterns.tsv -P
 
 ```bash
 bqtools split sample.cbq --seg-file 1:patterns.tsv -o demux
-bqtools info demux/*.cbq --num | sort -k1,1nr
+bqtools info demux/*.cbq --view num | sort -k1,1nr
 ```
 
 ## Feed a tool without decoding to disk
