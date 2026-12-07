@@ -510,6 +510,29 @@ pub fn run(args: &InfoCommand) -> Result<()> {
         return Ok(());
     }
 
+    if args.opts.view == InfoView::Meta {
+        let mut num_ok = 0;
+        let prefix = args.input.len() > 1;
+        for path in &args.input {
+            match BinseqReader::new(path.as_str()) {
+                Ok(reader) => {
+                    num_ok += 1;
+                    for (key, value) in crate::commands::utils::reader_metadata(&reader) {
+                        if prefix {
+                            print!("{path}\t");
+                        }
+                        println!("{key}={value}");
+                    }
+                }
+                Err(e) => warn!("Unable to read path: {path} - {e}"),
+            }
+        }
+        if num_ok == 0 {
+            bail!("No input could be read as a BINSEQ file");
+        }
+        return Ok(());
+    }
+
     // all other cases
     let all_info: Vec<BinseqInfo> = args
         .input
@@ -657,6 +680,7 @@ mod tests {
                 &[][..],
                 &["--view", "num"],
                 &["--view", "json"],
+                &["--view", "meta"],
                 &["--view", "index"],
                 &["--view", "blocks"],
             ] {
