@@ -63,7 +63,7 @@ pub fn run(args: &SplitCommand) -> Result<()> {
     let range = args.input.range(reader.num_records()?)?;
     let splitter = build_splitter(args, &segment_labels(&reader))?;
     let builder = builder_from_reader(&reader, args.input.path(), BinseqMode::Cbq)?;
-    std::fs::create_dir_all(&args.split.basepath)?;
+    std::fs::create_dir_all(&args.split.outdir)?;
     let mut proc = SplitProcessor::new(splitter, &builder, args)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;
     proc.finish()?;
@@ -151,7 +151,7 @@ mod tests {
                 path(bq_tmp.path()),
                 "--file",
                 path(pat_file.path()),
-                "--basepath",
+                "--outdir",
                 path(out_dir.path()),
                 "--min-records",
                 "0",
@@ -180,7 +180,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--min-records",
             "0",
@@ -206,7 +206,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--quiet"
         ])
@@ -216,7 +216,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--unmatched-basename",
             "rest",
@@ -244,7 +244,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--skip-unmatched",
             "--quiet",
@@ -283,7 +283,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--skip-unmatched",
             "--quiet",
@@ -322,7 +322,7 @@ mod tests {
             path(bq_tmp.path()),
             "--file",
             path(pat_file.path()),
-            "--basepath",
+            "--outdir",
             path(out_dir.path()),
             "--skip-unmatched",
             "--quiet",
@@ -354,7 +354,7 @@ mod tests {
                 path(bq_tmp.path()),
                 "--file",
                 path(pat_file.path()),
-                "--basepath",
+                "--outdir",
                 path(out_dir.path()),
                 "--quiet",
                 "--rc",

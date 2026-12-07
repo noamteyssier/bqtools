@@ -481,7 +481,7 @@ fn split_rejects_missing_segment() {
     let out = Command::new(env!("CARGO_BIN_EXE_bqtools"))
         .args(["split"])
         .arg(&f.single)
-        .args(["--seg-file", &format!("2:{x}"), "--basepath"])
+        .args(["--seg-file", &format!("2:{x}"), "--outdir"])
         .arg(f.dir.path().join("o"))
         .output()
         .unwrap();

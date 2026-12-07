@@ -7,7 +7,7 @@ use super::{InputBinseq, PatternFileArgs};
 /// Split a BINSEQ file into one output per pattern alias
 ///
 /// Each record is written to the file of the single alias it matches, named
-/// `<basepath>/<alias>.cbq`. The alias is the FASTA
+/// `<outdir>/<alias>.cbq`. The alias is the FASTA
 /// header or TSV alias of the pattern, or the pattern itself; patterns sharing
 /// an alias share a file. Records matching no alias, or more than one, go to
 /// the unmatched file.
@@ -33,14 +33,14 @@ pub struct SplitCommand {
 #[allow(clippy::struct_excessive_bools)]
 pub struct SplitOptions {
     /// Output directory for split files (created if missing)
-    #[clap(long, default_value = "./split_outs")]
-    pub basepath: String,
+    #[clap(short = 'o', long, default_value = "./split_outs")]
+    pub outdir: String,
 
     /// Skip writing records that match no pattern or more than one alias
     #[clap(long)]
     pub skip_unmatched: bool,
 
-    /// File stem of the unmatched output (`<basepath>/<name>.cbq`)
+    /// File stem of the unmatched output (`<outdir>/<name>.cbq`)
     #[clap(long, default_value = "unmatched")]
     pub unmatched_basename: String,
 

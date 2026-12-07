@@ -67,7 +67,7 @@ impl SplitProcessor {
         let mut writer = Vec::default();
         let mut paths = Vec::default();
         for basename in &aliases {
-            let output_path = Path::new(&args.split.basepath).join(format!(
+            let output_path = Path::new(&args.split.outdir).join(format!(
                 "{}{}",
                 basename,
                 BinseqMode::Cbq.extension()
