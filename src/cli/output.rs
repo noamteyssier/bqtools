@@ -284,6 +284,28 @@ pub struct OutputBinseq {
     pub metadata: Vec<(String, String)>,
 }
 
+/// `--meta` for commands that rewrite a BINSEQ file.
+#[derive(Parser, Debug, Clone, Default)]
+pub struct MetaOverrides {
+    /// Set a `KEY=VALUE` entry in the output's metadata (repeatable, cbq only)
+    ///
+    /// The input's entries are kept; this adds the key, or replaces its value.
+    #[clap(long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+    pub entries: Vec<(String, String)>,
+}
+impl MetaOverrides {
+    /// `base` with each entry set: replaced in place if the key exists, else appended.
+    pub fn apply(&self, mut base: Vec<(String, String)>) -> Vec<(String, String)> {
+        for (key, value) in &self.entries {
+            match base.iter_mut().find(|(k, _)| k == key) {
+                Some(entry) => entry.1.clone_from(value),
+                None => base.push((key.clone(), value.clone())),
+            }
+        }
+        base
+    }
+}
+
 /// Parses `KEY=VALUE` (the value may contain `=`; the key may not be empty).
 fn parse_meta(s: &str) -> Result<(String, String), String> {
     match s.split_once('=') {
@@ -331,6 +353,9 @@ pub struct OutputBinseqRewrite {
     /// Pipe the output (cbq) to stdout
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
+
+    #[clap(flatten)]
+    pub meta: MetaOverrides,
 
     /// Number of threads to use (0 = all CPUs; clamped to CPU count)
     #[clap(short = 'T', long, default_value = "0")]

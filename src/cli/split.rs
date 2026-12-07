@@ -2,7 +2,7 @@ use clap::Parser;
 
 #[cfg(feature = "fuzzy")]
 use super::FuzzyArgs;
-use super::{InputBinseq, PatternFileArgs};
+use super::{InputBinseq, MetaOverrides, PatternFileArgs};
 
 /// Split a BINSEQ file into one output per pattern alias
 ///
@@ -22,6 +22,9 @@ pub struct SplitCommand {
 
     #[clap(flatten)]
     pub patterns: PatternFileArgs,
+
+    #[clap(flatten)]
+    pub meta: MetaOverrides,
 
     #[cfg(feature = "fuzzy")]
     #[clap(flatten)]

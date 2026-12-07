@@ -319,19 +319,12 @@ pub fn run(args: &EncodeCommand) -> Result<()> {
 
 /// Rejects a `segments` metadata entry that does not name every segment of the records.
 fn check_segments_meta(args: &EncodeCommand) -> Result<()> {
-    use crate::commands::utils::{parse_segment_names, SEGMENTS_KEY};
-    let Some((_, value)) = args.output.metadata.iter().find(|(k, _)| k == SEGMENTS_KEY) else {
-        return Ok(());
-    };
     let n = match args.input.segments {
         Some(n) => n.into(),
         None if args.input.paired() || args.input.interleaved => 2,
         None => 1,
     };
-    if parse_segment_names(value, n).is_none() {
-        bail!("--meta {SEGMENTS_KEY}={value} must give {n} unique comma-separated names (one per segment) usable in file names");
-    }
-    Ok(())
+    crate::commands::utils::check_segments_meta(&args.output.metadata, n)
 }
 
 #[cfg(test)]

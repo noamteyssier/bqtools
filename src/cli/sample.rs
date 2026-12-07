@@ -1,6 +1,6 @@
 use clap::Parser;
 
-use super::{InputBinseq, OutputFile};
+use super::{InputBinseq, MetaOverrides, OutputFile};
 
 /// Subsample a BINSEQ file and output to FASTQ, FASTA, TSV, or BINSEQ
 ///
@@ -19,6 +19,9 @@ pub struct SampleCommand {
 
     #[clap(flatten)]
     pub sample: SampleArgs,
+
+    #[clap(flatten)]
+    pub meta: MetaOverrides,
 }
 
 #[derive(Parser, Debug)]

@@ -62,7 +62,7 @@ pub fn run(args: &SplitCommand) -> Result<()> {
     let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
     let splitter = build_splitter(args, &segment_labels(&reader))?;
-    let builder = builder_from_reader(&reader, args.input.path(), BinseqMode::Cbq)?;
+    let builder = builder_from_reader(&reader, args.input.path(), BinseqMode::Cbq, &args.meta)?;
     std::fs::create_dir_all(&args.split.outdir)?;
     let mut proc = SplitProcessor::new(splitter, &builder, args)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;

@@ -12,7 +12,8 @@ use crate::{
     commands::{
         encode::processor::Encoder,
         utils::{
-            cbq_builder, reader_metadata, record_fields, settle_from_file, warn_deprecated_write,
+            cbq_builder, check_segments_meta, reader_metadata, record_fields, settle_from_file,
+            warn_deprecated_write,
         },
     },
 };
@@ -95,6 +96,13 @@ pub fn run(args: CatCommand) -> Result<()> {
             mode.name()
         );
     }
+    if mode != BinseqMode::Cbq && !args.output.meta.entries.is_empty() {
+        bail!(
+            "`--meta` needs cbq output; {} stores no metadata",
+            mode.name()
+        );
+    }
+    check_segments_meta(&args.output.meta.entries, first.num_segments())?;
     match mode {
         // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),
@@ -131,7 +139,7 @@ pub fn run(args: CatCommand) -> Result<()> {
             if fields != record_fields(first) {
                 warn!("Not every input stores qualities, headers and flags alike; the output keeps only those all inputs store");
             }
-            let metadata = shared_metadata(&readers);
+            let metadata = args.output.meta.apply(shared_metadata(&readers));
             let out = args.output.as_writer()?;
             let builder = settle_from_file(cbq_builder(first, fields, &metadata), &paths[0])?;
             run_cat(args, builder.build(out)?)

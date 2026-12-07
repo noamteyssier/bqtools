@@ -19,7 +19,7 @@ use gzp::{
 };
 use log::{trace, warn};
 
-use crate::cli::BinseqMode;
+use crate::cli::{BinseqMode, MetaOverrides};
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
@@ -57,7 +57,8 @@ pub fn warn_deprecated_write(mode: BinseqMode) {
     }
 }
 
-/// Builds a `mode` writer with the record layout of the input at `path` (read by `reader`).
+/// Builds a `mode` writer with the record layout and metadata (plus `meta`) of the input
+/// at `path` (read by `reader`).
 ///
 /// CBQ output works from any input and uses the default codec settings, settled once from
 /// the start of the input. BQ and VBQ writing is deprecated, so those need an input of
@@ -66,8 +67,16 @@ pub fn builder_from_reader(
     reader: &BinseqReader,
     path: &str,
     mode: BinseqMode,
+    meta: &MetaOverrides,
 ) -> Result<BinseqWriterBuilder> {
     warn_deprecated_write(mode);
+    if mode != BinseqMode::Cbq && !meta.entries.is_empty() {
+        anyhow::bail!(
+            "`--meta` needs cbq output; {} stores no metadata",
+            mode.name()
+        );
+    }
+    check_segments_meta(&meta.entries, reader.num_segments())?;
     Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed
@@ -79,7 +88,11 @@ pub fn builder_from_reader(
         #[allow(deprecated)]
         (BinseqReader::Vbq(r), BinseqMode::Vbq) => BinseqWriterBuilder::from_vbq_header(r.header()),
         (_, BinseqMode::Cbq) => settle_from_file(
-            cbq_builder(reader, record_fields(reader), &reader_metadata(reader)),
+            cbq_builder(
+                reader,
+                record_fields(reader),
+                &meta.apply(reader_metadata(reader)),
+            ),
             path,
         )?,
         (_, mode) => anyhow::bail!(
@@ -252,6 +265,17 @@ pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
             names
         })
         .unwrap_or_else(|| (1..=n).map(|i| format!("R{i}")).collect())
+}
+
+/// Rejects a `--meta` [`SEGMENTS_KEY`] entry in `entries` that does not name each of `n`
+/// segments.
+pub fn check_segments_meta(entries: &[(String, String)], n: usize) -> Result<()> {
+    if let Some((_, value)) = entries.iter().find(|(k, _)| k == SEGMENTS_KEY) {
+        if parse_segment_names(value, n).is_none() {
+            anyhow::bail!("--meta {SEGMENTS_KEY}={value} must give {n} unique comma-separated names (one per segment) usable in file names");
+        }
+    }
+    Ok(())
 }
 
 /// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
