@@ -4,7 +4,7 @@ Get FASTQ, FASTA, or TSV back out, subsample, merge, and reverse complement.
 
 ## Decode
 
-Format and compression are inferred from the `-o` extension. On stdout the default is TSV.
+Format and compression are inferred from the `-o` extension. On stdout the default is FASTQ (FASTA when the file has no qualities); `-f t` gives TSV.
 
 ```bash
 # FASTQ, gzip-compressed
@@ -14,7 +14,7 @@ bqtools decode reads.cbq -o reads.fastq.gz
 bqtools decode reads.cbq -o reads.fa
 
 # FASTQ to stdout
-bqtools decode reads.cbq -f q | head
+bqtools decode reads.cbq | head
 ```
 
 ## Paired files
@@ -34,8 +34,8 @@ Records with more segments split into one file each: `{prefix}_R1`, `{prefix}_R2
 ## Peek
 
 ```bash
-# first 10 records as FASTQ
-bqtools decode reads.cbq --span ..10 -f q
+# first 10 records
+bqtools decode reads.cbq --span ..10
 
 # records 1000..2000 (0-based, end-exclusive)
 bqtools decode reads.cbq --span 1000..2000 -o slice.fq

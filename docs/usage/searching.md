@@ -4,7 +4,7 @@ Find, count, and demultiplex records by sequence or header with `grep` and `spli
 
 ## Match records
 
-Multiple patterns must all match (AND) unless [`--or-logic`](../commands/grep.md#grep--or-logic) is set. Matches go to stdout as TSV, or to `-o` in the format of its extension.
+Multiple patterns must all match (AND) unless [`--or-logic`](../commands/grep.md#grep--or-logic) is set. Matches go to stdout as FASTQ (FASTA when the file has no qualities), or to `-o` in the format of its extension.
 
 ```bash
 # fixed string in any segment
