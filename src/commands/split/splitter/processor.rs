@@ -13,7 +13,7 @@ use anyhow::{bail, Result};
 use binseq::{BinseqRecord, BinseqWriter, BinseqWriterBuilder, ParallelProcessor};
 
 use crate::{
-    cli::SplitCommand,
+    cli::{BinseqMode, SplitCommand},
     commands::{
         split::splitter::Splitter,
         utils::{copy_record, with_slices},
@@ -49,7 +49,6 @@ impl SplitProcessor {
         builder: &BinseqWriterBuilder,
         args: &SplitCommand,
     ) -> Result<Self> {
-        let output_mode = args.input.mode()?;
         let write_undetermined = !args.split.skip_unmatched;
         let undetermined_basepath = args.split.unmatched_basename.as_str();
 
@@ -68,10 +67,10 @@ impl SplitProcessor {
         let mut writer = Vec::default();
         let mut paths = Vec::default();
         for basename in &aliases {
-            let output_path = Path::new(&args.split.basepath).join(format!(
+            let output_path = Path::new(&args.split.outdir).join(format!(
                 "{}{}",
                 basename,
-                output_mode.extension()
+                BinseqMode::Cbq.extension()
             ));
             let output_handle: BoxedWriter = Box::new(BufWriter::new(File::create(&output_path)?));
 

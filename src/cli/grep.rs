@@ -17,8 +17,9 @@ use super::{InputBinseq, OutputFile};
 
 /// Search a BINSEQ file for regex, fixed-string, or fuzzy patterns.
 ///
-/// Matching records are written as FASTQ, FASTA, or TSV (TSV on stdout by
-/// default), or only counted with `-C`, `-F`, or `-P`.
+/// Matching records are written as FASTQ, FASTA, or TSV (FASTQ on stdout by
+/// default, FASTA for files without qualities), or only counted with `-C`,
+/// `-F`, or `-P`.
 #[derive(Parser, Debug)]
 pub struct GrepCommand {
     #[clap(flatten)]
@@ -51,11 +52,11 @@ pub struct GrepArgs {
     ///
     /// `SEG` is a 1-based index or a name from the file's `segments` metadata
     /// (`R1`, `R2`, ... when it has none), or a comma-separated list of them
-    /// to search several segments: `-s 1:ACGT`, `-s I1:ACGTACGT`, `-s 1,3:TTTT`.
-    #[clap(short = 's', long = "seg", value_name = "SEG:PATTERN", value_parser = parse_targeted)]
-    pub seg: Vec<(Vec<SegRef>, String)>,
+    /// to search several segments: `-e 1:ACGT`, `-e I1:ACGTACGT`, `-e 1,3:TTTT`.
+    #[clap(short = 'e', long, value_name = "SEG:PATTERN", value_parser = parse_targeted)]
+    pub pattern: Vec<(Vec<SegRef>, String)>,
 
-    /// Pattern(s) to search for in any segment (either mate, or an index read)
+    /// Pattern(s) to search for in any segment
     ///
     /// Multiple patterns are combined with AND logic unless `--or-logic` is set.
     #[clap(value_name = "PATTERN")]
@@ -67,7 +68,7 @@ pub struct GrepArgs {
 
     /// Match patterns against the sequence header instead of the sequence
     ///
-    /// `--seg`/`--seg-file` patterns match the headers of their segments, and
+    /// `--pattern`/`--seg-file` patterns match the headers of their segments, and
     /// positional/`--file` patterns match any segment's header.
     /// Conflicts with `--rc` (reverse complement is undefined for header text)
     /// and `--range` (which addresses sequence coordinates). Colorized output is
@@ -123,7 +124,7 @@ pub struct GrepArgs {
     ///
     /// DFA uses more memory, but is significantly faster. Only affects
     /// fixed-string (Aho-Corasick) matching.
-    #[clap(long)]
+    #[clap(long, hide = true)]
     pub no_dfa: bool,
 
     /// Use OR logic for multiple patterns (default: AND)
@@ -148,7 +149,7 @@ pub struct GrepArgs {
 
 impl GrepArgs {
     pub fn validate(&self) -> Result<()> {
-        if self.seg.is_empty() && self.reg.is_empty() && self.file_args.empty() {
+        if self.pattern.is_empty() && self.reg.is_empty() && self.file_args.empty() {
             anyhow::bail!("At least one pattern must be specified");
         }
         Ok(())
@@ -166,7 +167,7 @@ impl GrepArgs {
     /// file's segments, for `SEG`s given by name.
     pub fn pattern_sets(&self, labels: &[String]) -> Result<PatternSets> {
         let mut sets = PatternSets::default();
-        for (refs, pattern) in &self.seg {
+        for (refs, pattern) in &self.pattern {
             let target = Target::Segments(SegRef::resolve_all(refs, labels)?);
             sets.add(target, [Pattern::new(pattern)]);
         }
@@ -197,8 +198,8 @@ pub struct FuzzyArgs {
     /// Fuzzy finding using `sassy`
     ///
     /// Note that regex expressions are not supported with this flag. All
-    /// patterns within a given pattern set (primary/secondary/either) must
-    /// have the same length; mismatched lengths are rejected with an error.
+    /// patterns searched in the same segments must have the same length;
+    /// mismatched lengths are rejected with an error.
     #[clap(short = 'z', long, conflicts_with = "fixed")]
     pub fuzzy: bool,
 
@@ -218,8 +219,8 @@ pub struct FuzzyArgs {
     /// Maximum fraction of `N` bases allowed within a fuzzy match
     ///
     /// Only used with fuzzy matching. Defaults to `k / pattern_length`, computed
-    /// separately for each pattern set (primary/secondary/either) since their
-    /// pattern lengths may differ. Set explicitly to override, e.g. `0.0` to
+    /// separately for each set of patterns searched in the same segments, since
+    /// their pattern lengths may differ. Set explicitly to override, e.g. `0.0` to
     /// reject any `N` in a match, or `1.0` to disable the filter entirely.
     /// Must be between `0.0` and `1.0` (inclusive).
     #[clap(long, value_parser = parse_max_n_frac, requires = "fuzzy")]
@@ -283,7 +284,7 @@ pub struct PatternFileArgs {
     /// File of patterns to search for in the given segment(s) only, as `SEG:PATH` (repeatable)
     ///
     /// `SEG` is a 1-based index, a segment name, or a comma-separated list of
-    /// them, as in `--seg`. Accepts the same formats as `--file`.
+    /// them, as in `--pattern`. Accepts the same formats as `--file`.
     #[clap(long = "seg-file", value_name = "SEG:PATH", value_parser = parse_targeted)]
     pub seg_file: Vec<(Vec<SegRef>, String)>,
 }

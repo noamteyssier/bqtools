@@ -8,7 +8,7 @@ pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
 
-use crate::commands::utils::segment_labels;
+use crate::commands::utils::{record_fields, segment_labels};
 use log::info;
 
 /// A writer for the records of `reader`: one file per segment with `--prefix`, named
@@ -23,8 +23,8 @@ pub fn build_writer(
         if num_segments < 2 {
             bail!("Cannot split single-segment records into separate files");
         }
-        if !args.mate.is_all() {
-            bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate`");
+        if !args.seg.is_all() {
+            bail!("`--prefix` writes every segment to its own file; use `-o` with `--seg`");
         }
         let labels = segment_labels(reader);
         Ok(SplitWriter::Split(args.as_split_writers(format, &labels)?))
@@ -43,9 +43,9 @@ pub fn run_with(
 ) -> Result<Decoder> {
     let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
-    let format = output.format()?;
+    let format = output.format(record_fields(&reader)[0])?;
     let writer = build_writer(output, format, &reader)?;
-    let mask = output.mate.mask(&segment_labels(&reader))?;
+    let mask = output.seg.mask(&segment_labels(&reader))?;
     let proc = Decoder::new(writer, format, mask, sample(range.clone()));
     crate::commands::utils::process(reader, proc.clone(), output.threads(), range)?;
     Ok(proc)
@@ -157,7 +157,7 @@ mod tests {
             bq_tmp.path().to_str().unwrap(),
             "-p",
             prefix.to_str().unwrap(),
-            "-m",
+            "-s",
             "1",
         ])?;
         assert!(super::run(&cmd).is_err());
@@ -187,7 +187,7 @@ mod tests {
         // mate=1 or mate=2: one mate per pair → N records
         for mate in ["1", "2"] {
             let out_tmp = NamedTempFile::with_suffix(".fastq")?;
-            decode(bq_tmp.path(), out_tmp.path(), &["-m", mate])?;
+            decode(bq_tmp.path(), out_tmp.path(), &["-s", mate])?;
             assert_eq!(
                 count_fastx_records(out_tmp.path())?,
                 DEFAULT_NUM_RECORDS,
@@ -195,14 +195,14 @@ mod tests {
             );
         }
 
-        // mate=both: R1 and R2 interleaved into a single file → 2×N records
+        // seg=all: R1 and R2 interleaved into a single file → 2×N records
         {
             let out_tmp = NamedTempFile::with_suffix(".fastq")?;
-            decode(bq_tmp.path(), out_tmp.path(), &["-m", "both"])?;
+            decode(bq_tmp.path(), out_tmp.path(), &["-s", "all"])?;
             assert_eq!(
                 count_fastx_records(out_tmp.path())?,
                 2 * DEFAULT_NUM_RECORDS,
-                "mate=both should yield two records per pair (interleaved)"
+                "seg=all should yield two records per pair (interleaved)"
             );
         }
 

@@ -27,21 +27,21 @@ pub struct OutputFile {
     /// Files whose `segments` metadata entry names each segment (e.g.
     /// `segments=R1,R2,I1`, see `encode --meta`) use those names instead.
     ///
-    /// Only valid for paired (or more) input with `--mate both`; a `.gz`/`.zst` suffix
+    /// Only valid for paired (or more) input without `--seg`; a `.gz`/`.zst` suffix
     /// is added when compressing. Without it, segments are interleaved.
     #[clap(short, long, conflicts_with = "output")]
     pub prefix: Option<String>,
 
-    /// Which segment(s) to output: `both`/`all`, or a comma-separated list
+    /// Which segment(s) to output: `all`, or a comma-separated list
     ///
     /// Segments are 1-based indices or names from the file's `segments`
-    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-m 1`, `-m R2`,
-    /// `-m 1,I1`. For grep the selection also restricts every pattern to those
+    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-s 1`, `-s R2`,
+    /// `-s 1,I1`. For grep the selection also restricts every pattern to those
     /// segments. Ignored for single-end files.
-    #[clap(short = 'm', long, default_value = "both")]
-    pub mate: SegmentSelect,
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 
-    /// Output file format [default: inferred from the output extension, else TSV]
+    /// Output file format [default: inferred from the output extension, else FASTQ, or FASTA when the input has no qualities]
     #[clap(short, long, value_parser = format_parser(&[FileFormat::Fasta, FileFormat::Fastq, FileFormat::Tsv]))]
     pub format: Option<FileFormat>,
 
@@ -75,15 +75,18 @@ impl OutputFile {
         })
     }
 
-    pub fn format(&self) -> Result<FileFormat> {
+    /// `-f`, else inferred from `-o`, else FASTQ (FASTA if the input has no qualities).
+    pub fn format(&self, has_quality: bool) -> Result<FileFormat> {
         let format = if let Some(format) = self.format {
             format
         } else if let Some(path) = self.output.as_ref() {
             FileFormat::from_path(path).ok_or_else(|| {
                 anyhow::anyhow!("Could not infer file format from `{path}`; pass -f a|q|t")
             })?
+        } else if has_quality {
+            FileFormat::Fastq
         } else {
-            FileFormat::Tsv
+            FileFormat::Fasta
         };
 
         // `-f` can't select BAM, but an output path ending in `.bam` can
@@ -179,8 +182,8 @@ impl SegRef {
     }
 }
 
-/// Which segments of each record a command works on (`--mate`): `both` (or
-/// `all`) for every segment, or a comma-separated list of [`SegRef`]s such as
+/// Which segments of each record a command works on (`--seg`): `all` for
+/// every segment, or a comma-separated list of [`SegRef`]s such as
 /// `1`, `2`, `R1,I1`.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub enum SegmentSelect {
@@ -192,7 +195,7 @@ impl std::str::FromStr for SegmentSelect {
     type Err = String;
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
-            "both" | "all" => Ok(Self::All),
+            "all" => Ok(Self::All),
             _ => SegRef::parse_list(s).map(Self::Only),
         }
     }
@@ -203,11 +206,11 @@ impl SegmentSelect {
     }
 
     /// Which of the segments (one label each) are selected. A selection on
-    /// single-segment records is ignored with a warning, so `--mate` does not
+    /// single-segment records is ignored with a warning, so `--seg` does not
     /// break single-end input.
     pub fn mask(&self, labels: &[String]) -> Result<Vec<bool>> {
         if labels.len() < 2 && !self.is_all() {
-            warn!("Ignoring `--mate` as records have a single segment");
+            warn!("Ignoring `--seg` as records have a single segment");
             return Ok(vec![true; labels.len()]);
         }
         self.strict_mask(labels)
@@ -236,7 +239,7 @@ impl std::fmt::Display for SegRef {
 impl std::fmt::Display for SegmentSelect {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::All => f.write_str("both"),
+            Self::All => f.write_str("all"),
             Self::Only(refs) => {
                 let refs: Vec<_> = refs.iter().map(ToString::to_string).collect();
                 f.write_str(&refs.join(","))
@@ -314,18 +317,18 @@ impl OutputBinseq {
     }
 }
 
-/// BINSEQ output for commands that copy the input file's mode and encoding settings.
+/// BINSEQ output for commands that rewrite BINSEQ input (`cat`, `revcomp`).
 #[derive(Parser, Debug, Clone)]
 #[clap(next_help_heading = "OUTPUT BINSEQ OPTIONS")]
-pub struct OutputBinseqInherited {
-    /// Output binseq file
+pub struct OutputBinseqRewrite {
+    /// Output BINSEQ file
     ///
-    /// The output keeps the input's BINSEQ mode and settings, so a `.bq/.vbq/.cbq`
-    /// extension must match the input. To output to stdout, use the `--pipe` flag.
+    /// Written as cbq unless the extension is `.bq` or `.vbq` (deprecated), which
+    /// need input of that mode. To output to stdout, use the `--pipe` flag.
     #[clap(short = 'o', long)]
     pub output: Option<String>,
 
-    /// Pipe the output to stdout
+    /// Pipe the output (cbq) to stdout
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
 
@@ -333,18 +336,14 @@ pub struct OutputBinseqInherited {
     #[clap(short = 'T', long, default_value = "0")]
     pub threads: usize,
 }
-impl OutputBinseqInherited {
-    /// Opens the output, refusing a known BINSEQ extension that disagrees with `mode`.
-    pub fn as_writer(&self, mode: BinseqMode) -> Result<Box<dyn Write + Send>> {
-        if let Some(path) = self.output.as_deref() {
-            if let Ok(ext_mode) = BinseqMode::determine(path) {
-                if ext_mode != mode {
-                    bail!(
-                        "Output extension implies {ext_mode:?} but input is {mode:?}; the output always keeps the input's BINSEQ mode"
-                    );
-                }
-            }
-        }
+impl OutputBinseqRewrite {
+    /// The mode named by the output extension, else cbq.
+    pub fn mode(&self) -> BinseqMode {
+        output_mode(self.output.as_deref())
+    }
+
+    /// Opens the output, refusing to write binary data to stdout without `--pipe`.
+    pub fn as_writer(&self) -> Result<Box<dyn Write + Send>> {
         if self.output.is_none() && !self.pipe {
             bail!(
                 "Refusing to write binary BINSEQ data to stdout. Provide an output path with `-o/--output`, or pass `--pipe` to write to stdout explicitly."
@@ -358,6 +357,12 @@ impl OutputBinseqInherited {
     }
 }
 
+/// The BINSEQ mode named by `path`'s extension, else cbq.
+pub fn output_mode(path: Option<&str>) -> BinseqMode {
+    path.and_then(|p| BinseqMode::determine(p).ok())
+        .unwrap_or_default()
+}
+
 #[derive(Parser, Debug, Clone, Copy)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct OutputBinseqOptions {
@@ -365,16 +370,12 @@ pub struct OutputBinseqOptions {
     #[clap(short = 'm', long)]
     pub mode: Option<BinseqMode>,
 
-    /// Policy for handling Ns in sequences
-    ///
-    /// Only applied with 2-bit encoding (bq/vbq); cbq stores Ns directly.
-    #[clap(short = 'p', long, default_value = "r")]
+    /// Policy for handling Ns in sequences (bq/vbq only; cbq stores Ns directly)
+    #[clap(long, default_value = "r", hide = true)]
     pub policy: PolicyWrapper,
 
-    /// Encoding bitsize (2 or 4 bits per nucleotide)
-    ///
-    /// Used by bq+vbq; ignored by cbq.
-    #[clap(short = 'S', long, default_value = "2", value_parser = parse_bitsize())]
+    /// Encoding bitsize, 2 or 4 bits per nucleotide (bq/vbq only)
+    #[clap(long, default_value = "2", value_parser = parse_bitsize(), hide = true)]
     bitsize: u8,
 
     /// Exclude sequence names (headers) in the binseq file
@@ -383,11 +384,8 @@ pub struct OutputBinseqOptions {
     #[clap(short = 'H', long)]
     skip_headers: bool,
 
-    /// Skip ZSTD compression of VBQ blocks (default: compressed)
-    ///
-    /// Only used by vbq; bq is never compressed and cbq always is (columns that
-    /// would not shrink are stored raw).
-    #[clap(short = 'u', long)]
+    /// Skip ZSTD compression of VBQ blocks (vbq only)
+    #[clap(long, hide = true)]
     pub uncompressed: bool,
 
     /// Skip inclusion of quality scores (default: included)
@@ -431,34 +429,18 @@ pub struct OutputBinseqOptions {
     /// tokenizes read names (Illumina-style names shrink ~4x) but decodes slower than zstd.
     #[clap(long, value_enum, default_value = "auto")]
     pub header_codec: HeaderCodec,
-
-    /// Archive mode
-    ///
-    /// Sets 4-bit encoding, keeps headers and quality scores, uses a 200M block
-    /// size, and enables zstd compression. Intended for vbq; it does not change
-    /// `--mode`, so pair it with `-o out.vbq` or `-m vbq`.
-    #[clap(short = 'A', long, conflicts_with_all = ["uncompressed", "skip_headers", "bitsize", "block_size", "skip_quality", "level"])]
-    pub archive: bool,
 }
 impl OutputBinseqOptions {
     pub fn headers(&self) -> bool {
-        self.archive || !self.skip_headers
-    }
-
-    pub fn block_size(&self) -> usize {
-        if self.archive {
-            200 * 1024 * 1024
-        } else {
-            self.block_size
-        }
+        !self.skip_headers
     }
 
     pub fn compress(&self) -> bool {
-        self.archive || !self.uncompressed
+        !self.uncompressed
     }
 
     pub fn quality(&self) -> bool {
-        self.archive || !self.skip_quality
+        !self.skip_quality
     }
 
     pub fn threads(&self) -> usize {
@@ -467,7 +449,7 @@ impl OutputBinseqOptions {
 
     pub fn bitsize(&self) -> BitSize {
         // `parse_bitsize` restricts the value to 2 or 4
-        if self.archive || self.bitsize == 4 {
+        if self.bitsize == 4 {
             BitSize::Four
         } else {
             BitSize::Two
@@ -586,6 +568,14 @@ impl BinseqMode {
             bail!("Could not determine BINSEQ output mode from path: {path}")
         }
     }
+    /// Upper-case name, e.g. `CBQ`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Bq => "BQ",
+            Self::Vbq => "VBQ",
+            Self::Cbq => "CBQ",
+        }
+    }
     pub fn extension(&self) -> &str {
         match self {
             Self::Bq => ".bq",
@@ -646,7 +636,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
         BinseqConfig {
             compress: options.compress(),
             quality: options.quality(),
-            block_size: options.block_size(),
+            block_size: options.block_size,
             policy: options.policy.into(),
             bitsize: options.bitsize(),
             headers: options.headers(),
@@ -663,7 +653,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
 mod tests {
     use clap::Parser;
 
-    use super::{BinseqMode, OutputBinseq, OutputBinseqInherited, OutputFile};
+    use super::{BinseqMode, OutputBinseq, OutputBinseqRewrite, OutputFile};
     use crate::commands::CompressionType;
 
     fn compress_for(flags: &[&str]) -> CompressionType {
@@ -706,8 +696,33 @@ mod tests {
     /// refused rather than silently dumping binary into the terminal.
     #[test]
     fn test_as_writer_rejects_bare_stdout() {
-        let args = OutputBinseqInherited::try_parse_from(["output"]).unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_err());
+        let args = OutputBinseqRewrite::try_parse_from(["output"]).unwrap();
+        assert!(args.as_writer().is_err());
+        let args = OutputBinseqRewrite::try_parse_from(["output", "--pipe"]).unwrap();
+        assert!(args.as_writer().is_ok());
+    }
+
+    #[test]
+    fn test_rewrite_mode_defaults_to_cbq() {
+        let mode = |argv: &[&str]| OutputBinseqRewrite::try_parse_from(argv).unwrap().mode();
+        assert_eq!(mode(&["output", "--pipe"]), BinseqMode::Cbq);
+        assert_eq!(mode(&["output", "-o", "x.out"]), BinseqMode::Cbq);
+        assert_eq!(mode(&["output", "-o", "x.vbq"]), BinseqMode::Vbq);
+    }
+
+    #[test]
+    fn test_format_defaults_to_fastq_or_fasta() {
+        use crate::cli::FileFormat;
+        let format = |argv: &[&str], qual| {
+            OutputFile::try_parse_from(argv)
+                .unwrap()
+                .format(qual)
+                .unwrap()
+        };
+        assert_eq!(format(&["output"], true), FileFormat::Fastq);
+        assert_eq!(format(&["output"], false), FileFormat::Fasta);
+        assert_eq!(format(&["output", "-f", "t"], true), FileFormat::Tsv);
+        assert_eq!(format(&["output", "-o", "x.fa"], true), FileFormat::Fasta);
     }
 
     #[test]
@@ -717,32 +732,7 @@ mod tests {
 
     #[test]
     fn test_bitsize_rejects_invalid_values() {
-        assert!(OutputBinseq::try_parse_from(["output", "-S", "3"]).is_err());
-        assert!(OutputBinseq::try_parse_from(["output", "-S", "4"]).is_ok());
-    }
-
-    #[test]
-    fn test_as_writer_allows_explicit_pipe() {
-        let args = OutputBinseqInherited::try_parse_from(["output", "--pipe"]).unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_ok());
-    }
-
-    #[test]
-    fn test_as_writer_allows_output_path() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let args =
-            OutputBinseqInherited::try_parse_from(["output", "-o", tmp.path().to_str().unwrap()])
-                .unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_ok());
-    }
-
-    #[test]
-    fn test_inherited_rejects_mismatched_extension() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("out.bq");
-        let args = OutputBinseqInherited::try_parse_from(["output", "-o", path.to_str().unwrap()])
-            .unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_err());
-        assert!(args.as_writer(BinseqMode::Bq).is_ok());
+        assert!(OutputBinseq::try_parse_from(["output", "--bitsize", "3"]).is_err());
+        assert!(OutputBinseq::try_parse_from(["output", "--bitsize", "4"]).is_ok());
     }
 }

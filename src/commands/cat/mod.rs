@@ -3,14 +3,15 @@ use std::{
     io::{self, Seek, SeekFrom, Write},
 };
 
-use anyhow::{anyhow, bail, ensure, Result};
-use binseq::{bq, cbq, vbq, BinseqReader, BinseqWriter, BinseqWriterBuilder, ParallelReader};
+use anyhow::{anyhow, bail, Result};
+use binseq::{bq, vbq, BinseqReader, BinseqWriter, BinseqWriterBuilder, ParallelReader};
+use log::warn;
 
 use crate::{
     cli::{BinseqMode, CatCommand},
     commands::{
         encode::processor::Encoder,
-        utils::{builder_from_reader, warn_deprecated_write},
+        utils::{cbq_builder, record_fields, settle_from_file, warn_deprecated_write},
     },
 };
 
@@ -26,31 +27,17 @@ fn same_header<H: PartialEq>(paths: &[String], get: impl Fn(&str) -> Result<H>) 
     Ok(first)
 }
 
-fn determine_mode(paths: &[String]) -> Result<BinseqMode> {
-    let modes = paths
-        .iter()
-        .map(|path| {
-            Ok(match BinseqReader::new(path)? {
-                BinseqReader::Bq(_) => BinseqMode::Bq,
-                BinseqReader::Vbq(_) => BinseqMode::Vbq,
-                BinseqReader::Cbq(_) => BinseqMode::Cbq,
-                _ => unimplemented!("Unrecognized reader type"),
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
-    ensure!(
-        modes.windows(2).all(|w| w[0] == w[1]),
-        "Inconsistent modes found, expecting the same BINSEQ mode for all input files."
-    );
-    modes
-        .first()
-        .copied()
-        .ok_or_else(|| anyhow!("No input files."))
+fn input_mode(reader: &BinseqReader) -> BinseqMode {
+    match reader {
+        BinseqReader::Bq(_) => BinseqMode::Bq,
+        BinseqReader::Vbq(_) => BinseqMode::Vbq,
+        _ => BinseqMode::Cbq,
+    }
 }
 
 fn run_bq(args: CatCommand) -> Result<()> {
     let header = same_header(&args.input.input, |p| Ok(bq::MmapReader::new(p)?.header()))?;
-    let mut out_handle = args.output.as_writer(BinseqMode::Bq)?;
+    let mut out_handle = args.output.as_writer()?;
     warn_deprecated_write(BinseqMode::Bq);
 
     header.write_bytes(&mut out_handle)?;
@@ -76,10 +63,24 @@ fn run_cat(args: CatCommand, writer: BinseqWriter<Box<dyn Write + Send>>) -> Res
 
 pub fn run(args: CatCommand) -> Result<()> {
     let paths = &args.input.input;
-    match determine_mode(paths)? {
+    let readers = paths
+        .iter()
+        .map(BinseqReader::new)
+        .collect::<binseq::Result<Vec<_>>>()?;
+    let first = readers.first().ok_or_else(|| anyhow!("No input files."))?;
+    let mode = args.output.mode();
+    if mode != BinseqMode::Cbq && readers.iter().any(|r| input_mode(r) != mode) {
+        bail!(
+            "writing {} needs every input to be {}; write CBQ instead (e.g. `-o out.cbq`)",
+            mode.name(),
+            mode.name()
+        );
+    }
+    match mode {
+        // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),
         BinseqMode::Vbq => {
-            let out = args.output.as_writer(BinseqMode::Vbq)?;
+            let out = args.output.as_writer()?;
             let header = same_header(paths, |p| Ok(vbq::MmapReader::new(p)?.header()))?;
             // VBQ writing is deprecated in binseq 0.12 but VBQ cat stays supported
             warn_deprecated_write(BinseqMode::Vbq);
@@ -88,20 +89,32 @@ pub fn run(args: CatCommand) -> Result<()> {
             run_cat(args, writer)
         }
         BinseqMode::Cbq => {
-            let out = args.output.as_writer(BinseqMode::Cbq)?;
-            // records are re-encoded, so only the layout must agree (not version, writer, levels)
-            same_header(paths, |p| {
-                let h = cbq::MmapReader::new(p)?.header();
-                Ok((
-                    h.num_segments(),
-                    h.has_qualities(),
-                    h.has_headers(),
-                    h.has_flags(),
-                ))
-            })?;
-            let reader = BinseqReader::new(&paths[0])?;
-            let writer = builder_from_reader(&reader, &paths[0])?.build(out)?;
-            run_cat(args, writer)
+            // records are re-encoded, so only the segment count must agree; a field
+            // (qualities, headers, flags) is kept if every input stores it
+            let n = first.num_segments();
+            if let Some((path, r)) = paths
+                .iter()
+                .zip(&readers)
+                .find(|(_, r)| r.num_segments() != n)
+            {
+                bail!(
+                    "{path} has {} segment(s) per record but {} has {n}",
+                    r.num_segments(),
+                    paths[0]
+                );
+            }
+            let mut fields = record_fields(first);
+            for reader in &readers[1..] {
+                for (kept, has) in fields.iter_mut().zip(record_fields(reader)) {
+                    *kept &= has;
+                }
+            }
+            if fields != record_fields(first) {
+                warn!("Not every input stores qualities, headers and flags alike; the output keeps only those all inputs store");
+            }
+            let out = args.output.as_writer()?;
+            let builder = settle_from_file(cbq_builder(first, fields), &paths[0])?;
+            run_cat(args, builder.build(out)?)
         }
     }
 }
@@ -156,6 +169,32 @@ mod tests {
                 "cat 2-file count wrong for {mode:?} {fmt:?}"
             );
         }
+        Ok(())
+    }
+
+    /// Inputs of every mode concatenate into cbq; bq/vbq output needs inputs of that mode.
+    #[test]
+    fn test_cat_mixed_modes() -> Result<()> {
+        let fastq = write_fastx().call()?;
+        let inputs = BinseqMode::enum_iter()
+            .map(|mode| {
+                let tmp = NamedTempFile::with_suffix(mode.extension())?;
+                encode(fastq.path(), tmp.path())?;
+                Ok(tmp)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let paths: Vec<_> = inputs.iter().map(NamedTempFile::path).collect();
+
+        let out = NamedTempFile::with_suffix(".out")?; // no BINSEQ extension: cbq
+        cat(&paths, out.path())?;
+        assert!(matches!(
+            binseq::BinseqReader::new(out.path())?,
+            binseq::BinseqReader::Cbq(_)
+        ));
+        assert_eq!(count_binseq(out.path())?, DEFAULT_NUM_RECORDS * 3);
+
+        let vbq = NamedTempFile::with_suffix(".vbq")?;
+        assert!(cat(&paths, vbq.path()).is_err());
         Ok(())
     }
 

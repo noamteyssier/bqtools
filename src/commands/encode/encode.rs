@@ -208,7 +208,7 @@ pub fn encode_htslib(
     use paraseq::{htslib, prelude::*};
 
     let ohandle = match_output(opath)?;
-    let mut builder = builder(mode, config).paired(paired);
+    let mut builder = builder(mode, config).segments(1 + u8::from(paired));
 
     if matches!(mode, BinseqMode::Bq) {
         // stdin cannot be read twice to probe the sequence length

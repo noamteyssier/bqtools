@@ -1,4 +1,4 @@
-use std::{path::PathBuf, str::FromStr};
+use std::str::FromStr;
 
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
@@ -44,26 +44,17 @@ pub struct InputFile {
     ///
     /// Each group of N input files (in order) forms the records; with `-I`, each run of N
     /// consecutive records of one input does. Needs CBQ output for more than 2 segments.
-    #[clap(long, value_parser = clap::value_parser!(u8).range(1..=8), conflicts_with_all = ["paired", "recursive", "manifest", "collate"])]
+    #[clap(long, value_parser = clap::value_parser!(u8).range(1..=8), conflicts_with_all = ["paired", "manifest", "collate"])]
     pub segments: Option<u8>,
-
-    /// Encode all fasta/fastq files found under a single input directory
-    ///
-    /// Each file (or R1/R2 pair with `--paired`) is written next to its input
-    /// unless `--collate` is set. Options used will be applied to all files.
-    #[clap(short = 'r', long)]
-    pub recursive: bool,
 
     /// Path to a text file listing input files to process (one per line)
     ///
     /// For R1/R2 encodings pair this with the `--paired` option. Paths go through
     /// the same extension filter as positional inputs. Options used will be
-    /// applied to all files in the manifest.
-    #[clap(short = 'M', long, conflicts_with_all = ["recursive", "input"])]
+    /// applied to all files in the manifest. To encode every file under a
+    /// directory, pass `-M <(find DIR -name '*.fq.gz')`.
+    #[clap(short = 'M', long, conflicts_with = "input")]
     pub manifest: Option<String>,
-
-    #[clap(flatten)]
-    pub recursion: RecursiveOptions,
 
     #[clap(flatten)]
     pub batch_encoding_options: BatchEncodingOptions,
@@ -112,21 +103,6 @@ impl InputFile {
 
     pub fn is_stdin(&self) -> bool {
         self.input.is_empty()
-    }
-
-    pub fn as_directory(&self) -> Result<PathBuf> {
-        if !self.recursive {
-            bail!("Recursive mode is required to process a directory.");
-        }
-        let path = match self.input.as_slice() {
-            [dir] => PathBuf::from(dir),
-            [] => bail!("Recursive mode requires a directory as input."),
-            _ => bail!("Recursive mode accepts exactly one directory as input."),
-        };
-        if !path.is_dir() {
-            bail!("Input path is not a directory: {}", path.display());
-        }
-        Ok(path)
     }
 
     pub fn build_single_reader(&self) -> Result<fastx::Reader<BoxedReader>> {
@@ -218,14 +194,6 @@ fn load_reader(
 }
 
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
-#[clap(next_help_heading = "RECURSION OPTIONS")]
-pub struct RecursiveOptions {
-    /// Maximum directory depth to search (1 = only the directory's own files; default: no limit)
-    #[clap(long, requires = "recursive")]
-    pub depth: Option<usize>,
-}
-
-#[derive(Parser, Debug, Clone, PartialEq, Eq)]
 #[clap(next_help_heading = "BATCH ENCODING OPTIONS")]
 pub struct BatchEncodingOptions {
     /// Treat inputs as *{_R1,_R2}* record pairs (the number of files must be even)
@@ -304,7 +272,7 @@ impl InputBinseq {
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "INPUT FILE OPTIONS")]
 pub struct MultiInputBinseq {
-    /// Input BINSEQ files; all must share the same mode and file header
+    /// Input BINSEQ files, with the same number of segments per record
     #[clap(num_args = 1..)]
     pub input: Vec<String>,
 }

@@ -4,7 +4,7 @@ Get FASTQ, FASTA, or TSV back out, subsample, merge, and reverse complement.
 
 ## Decode
 
-Format and compression are inferred from the `-o` extension. On stdout the default is TSV.
+Format and compression are inferred from the `-o` extension. On stdout the default is FASTQ (FASTA when the file has no qualities); `-f t` gives TSV.
 
 ```bash
 # FASTQ, gzip-compressed
@@ -14,7 +14,7 @@ bqtools decode reads.cbq -o reads.fastq.gz
 bqtools decode reads.cbq -o reads.fa
 
 # FASTQ to stdout
-bqtools decode reads.cbq -f q | head
+bqtools decode reads.cbq | head
 ```
 
 ## Paired files
@@ -26,7 +26,7 @@ Paired records are interleaved unless split with [`--prefix`](../commands/decode
 bqtools decode sample.cbq --prefix sample -f q -c g
 
 # only R1
-bqtools decode sample.cbq -o sample_R1.fastq.gz -m 1
+bqtools decode sample.cbq -o sample_R1.fastq.gz -s 1
 ```
 
 Records with more segments split into one file each: `{prefix}_R1`, `{prefix}_R2`, `{prefix}_R3`, ... A file whose `segments` metadata entry names its segments (e.g. written with `encode --meta segments=R1,R2,I1`) is split into `{prefix}_R1`, `{prefix}_R2`, `{prefix}_I1` instead.
@@ -34,8 +34,8 @@ Records with more segments split into one file each: `{prefix}_R1`, `{prefix}_R2
 ## Peek
 
 ```bash
-# first 10 records as FASTQ
-bqtools decode reads.cbq --span ..10 -f q
+# first 10 records
+bqtools decode reads.cbq --span ..10
 
 # records 1000..2000 (0-based, end-exclusive)
 bqtools decode reads.cbq --span 1000..2000 -o slice.fq
@@ -58,7 +58,7 @@ bqtools sample reads.cbq -F 0.1 -S 7 -o subset.fq
 # paired into subset_R1.fq / subset_R2.fq
 bqtools sample sample.cbq -F 0.5 --prefix subset -f q
 
-# into a new BINSEQ file (extension must match the input: .bq, .vbq, .cbq)
+# into a new cbq file, from any input
 bqtools sample reads.cbq -F 0.1 -o subset.cbq
 ```
 
@@ -69,18 +69,18 @@ bqtools cat lane1.cbq lane2.cbq -o merged.cbq
 ```
 
 !!! note
-    All inputs must be the same variant with identical headers (paired, quality, headers, bitsize). For vbq/cbq, record order is not preserved.
+    Inputs may mix variants (bq, vbq, cbq) but need the same number of segments per record. The output is cbq, keeping qualities and headers only if every input has them. Record order is not preserved.
 
 ## Reverse complement
 
-The output keeps the input's variant, so the extension must match.
+The output is cbq, whatever the input variant.
 
 ```bash
-# both mates
+# every segment
 bqtools revcomp sample.cbq -o sample.rc.cbq
 
 # only R2
-bqtools revcomp sample.cbq -o sample.rc.cbq -M 2
+bqtools revcomp sample.cbq -o sample.rc.cbq -s 2
 ```
 
 !!! tip

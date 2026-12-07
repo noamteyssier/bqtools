@@ -84,13 +84,7 @@ bqtools encode reads.fastq -o reads.cbq -H
 
 # drop quality scores
 bqtools encode reads.fastq -o reads.cbq -Q
-
-# genomes and long references: 4-bit vbq that keeps Ns and headers
-bqtools encode genome.fa -o genome.vbq -A
 ```
-
-!!! note
-    [`-A`](../commands/encode.md#encode--archive) does not change the variant. Pair it with a `.vbq` output or `-m vbq`.
 
 !!! tip
     Genomes have few, long records. A small [`-b`](../commands/encode.md#encode--batch-size) (e.g. `-b 2`) spreads them across threads.
@@ -107,7 +101,7 @@ bqtools encode reads.fastq -o reads.cbq --header-codec nametok
 bqtools encode reads.fastq -o reads.cbq --quality-codec trie
 ```
 
-Commands that write cbq from cbq (`cat`, `sample`, `split`, `revcomp`) use these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
+Commands that rewrite BINSEQ files (`cat`, `sample`, `split`, `revcomp`) write cbq with these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
 
 ## Many files
 
@@ -133,11 +127,11 @@ bqtools encode --manifest files.txt --paired
 ## Directories
 
 ```bash
-# every FASTX file under ./run, written next to its input
-bqtools encode --recursive ./run
+# every FASTQ file under ./run, written next to its input
+bqtools encode -M <(find ./run -name '*.fastq.gz')
 
 # pairs only, at most two levels deep
-bqtools encode --recursive --paired --depth 2 ./run
+bqtools encode --paired -M <(find ./run -maxdepth 2 -name '*.fastq.gz')
 ```
 
 See the [encode reference](../commands/encode.md) for every flag.

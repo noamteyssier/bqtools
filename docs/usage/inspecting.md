@@ -9,29 +9,29 @@ Check what a file holds, confirm it is intact, and run quality control.
 bqtools info reads.cbq
 
 # record count per file: <count>\t<path>
-bqtools info *.cbq --num
+bqtools info *.cbq --view num
 
 # block index (vbq/cbq)
-bqtools info reads.cbq --show-index
+bqtools info reads.cbq --view index
 ```
 
-For cbq, the summary ends with a composition table: for each attribute (sequences, headers, qualities, ...) the codec(s) it was stored with, its stored and decoded size, the compression ratio, and its share of the file. Overhead is the file header, block headers and index. `--json` carries the same numbers under `columns`.
+For cbq, the summary ends with a composition table: for each attribute (sequences, headers, qualities, ...) the codec(s) it was stored with, its stored and decoded size, the compression ratio, and its share of the file. Overhead is the file header, block headers and index. `--view json` carries the same numbers under `columns`.
 
 ```bash
 # per-block codecs, sizes and ratios (cbq only)
-bqtools info reads.cbq --show-headers
+bqtools info reads.cbq --view blocks
 ```
 
 Version 1 cbq files did not record the decoded size of headers, so their ratio shows `n/a`, and their header-length column is reported as `other`.
 
-For scripts, use `--num` or `--json`. The default table prints counts with `_` separators.
+For scripts, use `--view num` or `--view json`. The default table prints counts with `_` separators.
 
 ```bash
 # total reads across files
-bqtools info *.cbq --num | awk '{s += $1} END {print s}'
+bqtools info *.cbq --view num | awk '{s += $1} END {print s}'
 
 # one field with jq
-bqtools info reads.cbq --json | jq '.[0].num_records'
+bqtools info reads.cbq --view json | jq '.[0].num_records'
 ```
 
 ## verify
@@ -50,11 +50,11 @@ bqtools verify a.cbq b.cbq
 bqtools verify reads.cbq --skip-headers
 
 # only R1
-bqtools verify sample.cbq -M 1
+bqtools verify sample.cbq -s 1
 ```
 
 !!! note
-    Encoding bq/vbq replaces `N` with a random base by default, so two encodes of the same input differ. Encode with `-p a` for a deterministic result. bq never stores headers.
+    Encoding bq/vbq replaces `N` with a random base by default, so two encodes of the same input differ. Encode with `--policy a` for a deterministic result. bq never stores headers.
 
 !!! warning
     The checksum (`xxh3-64`) catches corruption and reordering, not deliberate tampering.
