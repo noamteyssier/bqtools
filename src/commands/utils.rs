@@ -78,7 +78,10 @@ pub fn builder_from_reader(
         (BinseqReader::Bq(r), BinseqMode::Bq) => BinseqWriterBuilder::from_bq_header(r.header()),
         #[allow(deprecated)]
         (BinseqReader::Vbq(r), BinseqMode::Vbq) => BinseqWriterBuilder::from_vbq_header(r.header()),
-        (_, BinseqMode::Cbq) => settle_from_file(cbq_builder(reader, record_fields(reader)), path)?,
+        (_, BinseqMode::Cbq) => settle_from_file(
+            cbq_builder(reader, record_fields(reader), &reader_metadata(reader)),
+            path,
+        )?,
         (_, mode) => anyhow::bail!(
             "writing {} needs {} input; write CBQ instead (e.g. `-o out.cbq`)",
             mode.name(),
@@ -123,17 +126,31 @@ pub fn record_fields(reader: &BinseqReader) -> [bool; 3] {
     }
 }
 
+/// The metadata entries of `reader`, in order (none for BQ/VBQ).
+pub fn reader_metadata(reader: &BinseqReader) -> Vec<(String, String)> {
+    reader
+        .metadata()
+        .iter()
+        .flat_map(|m| m.iter())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
 /// A CBQ builder for `reader`'s segment count (and block size, for CBQ input) storing
-/// `[qualities, headers, flags]`, with default codec settings.
+/// `[qualities, headers, flags]` and `metadata`, with default codec settings.
 pub fn cbq_builder(
     reader: &BinseqReader,
     [quality, headers, flags]: [bool; 3],
+    metadata: &[(String, String)],
 ) -> BinseqWriterBuilder {
     let builder = BinseqWriterBuilder::new(Format::Cbq)
         .segments(reader.num_segments() as u8)
         .quality(quality)
         .headers(headers)
         .flags(flags);
+    let builder = metadata
+        .iter()
+        .fold(builder, |b, (key, value)| b.metadata(key, value));
     match reader {
         BinseqReader::Cbq(r) => builder.block_size(r.header().block_size as usize),
         _ => builder,

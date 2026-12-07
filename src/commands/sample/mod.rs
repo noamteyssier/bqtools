@@ -277,4 +277,27 @@ mod tests {
         );
         Ok(())
     }
+
+    /// Rewriting a CBQ file keeps its metadata (sample, split and revcomp share the builder).
+    #[test]
+    fn test_sample_keeps_metadata() -> Result<()> {
+        let fq = write_fastx().call()?;
+        let cbq = NamedTempFile::with_suffix(".cbq")?;
+        crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            fq.path().to_str().unwrap(),
+            "-o",
+            cbq.path().to_str().unwrap(),
+            "--meta",
+            "segments=I1",
+            "--meta",
+            "sample=S1",
+        ])?)?;
+        let out = NamedTempFile::with_suffix(".cbq")?;
+        sample(cbq.path(), out.path(), 0.5, 42, 1)?;
+        let reader = binseq::BinseqReader::new(out.path().to_str().unwrap())?;
+        let meta: Vec<_> = reader.metadata().unwrap().iter().collect();
+        assert_eq!(meta, [("segments", "I1"), ("sample", "S1")]);
+        Ok(())
+    }
 }
