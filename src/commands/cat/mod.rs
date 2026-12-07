@@ -96,13 +96,13 @@ pub fn run(args: CatCommand) -> Result<()> {
             mode.name()
         );
     }
-    if mode != BinseqMode::Cbq && !args.output.meta.entries.is_empty() {
+    if mode != BinseqMode::Cbq && !args.output.meta.metadata.is_empty() {
         bail!(
             "`--meta` needs cbq output; {} stores no metadata",
             mode.name()
         );
     }
-    check_segments_meta(&args.output.meta.entries, first.num_segments())?;
+    check_segments_meta(&args.output.meta.metadata, first.num_segments())?;
     match mode {
         // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),

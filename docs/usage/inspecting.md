@@ -11,6 +11,9 @@ bqtools info reads.cbq
 # record count per file: <count>\t<path>
 bqtools info *.cbq --view num
 
+# metadata entries, one KEY=VALUE per line (<path>\tKEY=VALUE for several files)
+bqtools info reads.cbq --view meta
+
 # block index (vbq/cbq)
 bqtools info reads.cbq --view index
 ```
@@ -24,7 +27,7 @@ bqtools info reads.cbq --view blocks
 
 Version 1 cbq files did not record the decoded size of headers, so their ratio shows `n/a`, and their header-length column is reported as `other`.
 
-For scripts, use `--view num` or `--view json`. The default table prints counts with `_` separators.
+For scripts, use `--view num`, `--view meta` or `--view json`. The default table prints counts with `_` separators.
 
 ```bash
 # total reads across files

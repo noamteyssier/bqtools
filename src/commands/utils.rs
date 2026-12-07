@@ -70,13 +70,13 @@ pub fn builder_from_reader(
     meta: &MetaOverrides,
 ) -> Result<BinseqWriterBuilder> {
     warn_deprecated_write(mode);
-    if mode != BinseqMode::Cbq && !meta.entries.is_empty() {
+    if mode != BinseqMode::Cbq && !meta.metadata.is_empty() {
         anyhow::bail!(
             "`--meta` needs cbq output; {} stores no metadata",
             mode.name()
         );
     }
-    check_segments_meta(&meta.entries, reader.num_segments())?;
+    check_segments_meta(&meta.metadata, reader.num_segments())?;
     Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed

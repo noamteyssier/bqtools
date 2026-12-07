@@ -291,12 +291,12 @@ pub struct MetaOverrides {
     ///
     /// The input's entries are kept; this adds the key, or replaces its value.
     #[clap(long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
-    pub entries: Vec<(String, String)>,
+    pub metadata: Vec<(String, String)>,
 }
 impl MetaOverrides {
     /// `base` with each entry set: replaced in place if the key exists, else appended.
     pub fn apply(&self, mut base: Vec<(String, String)>) -> Vec<(String, String)> {
-        for (key, value) in &self.entries {
+        for (key, value) in &self.metadata {
             match base.iter_mut().find(|(k, _)| k == key) {
                 Some(entry) => entry.1.clone_from(value),
                 None => base.push((key.clone(), value.clone())),
