@@ -239,7 +239,7 @@ pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
 
 /// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
 /// file-name part (no path separators, not `.`/`..`).
-fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
+pub fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
     let names: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
     let usable =
         |s: &String| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);

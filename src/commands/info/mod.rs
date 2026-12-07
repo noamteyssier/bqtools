@@ -268,13 +268,16 @@ impl CbqInfo {
             "File Size           : {}",
             pprint_block_size(self.file_size as f64)
         );
-        section("           Metadata            ");
+        section("            Layout             ");
         println!("Segments            : {}", self.segments);
         println!("Quality             : {}", self.quality);
         println!("Headers             : {}", self.headers);
         println!("Flags               : {}", self.flags);
-        for (key, value) in &self.metadata {
-            println!("{key:<20}: {value}");
+        if !self.metadata.is_empty() {
+            section("           Metadata            ");
+            for (key, value) in &self.metadata {
+                println!("{key:<20}: {value}");
+            }
         }
         section("          Compression          ");
         println!(
