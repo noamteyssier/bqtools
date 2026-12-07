@@ -127,11 +127,11 @@ bqtools encode --manifest files.txt --paired
 ## Directories
 
 ```bash
-# every FASTX file under ./run, written next to its input
-bqtools encode --recursive ./run
+# every FASTQ file under ./run, written next to its input
+bqtools encode -M <(find ./run -name '*.fastq.gz')
 
 # pairs only, at most two levels deep
-bqtools encode --recursive --paired --depth 2 ./run
+bqtools encode --paired -M <(find ./run -maxdepth 2 -name '*.fastq.gz')
 ```
 
 See the [encode reference](../commands/encode.md) for every flag.
