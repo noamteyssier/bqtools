@@ -7,7 +7,7 @@ Find, count, and demultiplex records by sequence or header with `grep` and `spli
 Multiple patterns must all match (AND) unless [`--or-logic`](../commands/grep.md#grep--or-logic) is set. Matches go to stdout as TSV, or to `-o` in the format of its extension.
 
 ```bash
-# fixed string in either mate
+# fixed string in any segment
 bqtools grep reads.cbq ACGTACGT
 
 # regex
@@ -26,20 +26,20 @@ bqtools grep reads.cbq ACGTACGT -v -o nomatch.fastq.gz
 ## Target a segment or region
 
 ```bash
-# --seg/-s SEG:PATTERN searches one segment: ACGTACGT in R1, TTGGCCAA in R2
-bqtools grep sample.cbq -s 1:ACGTACGT -s 2:TTGGCCAA
+# -e/--pattern SEG:PATTERN searches one segment: ACGTACGT in R1, TTGGCCAA in R2
+bqtools grep sample.cbq -e 1:ACGTACGT -e 2:TTGGCCAA
 
 # segments by name (from `encode --meta segments=...`) or as a list
-bqtools grep sample.cbq -s I1:ACGTACGT -s 1,3:TTGGCCAA
+bqtools grep sample.cbq -e I1:ACGTACGT -e 1,3:TTGGCCAA
 
 # only bases 0..12 of each read (0-based, end-exclusive)
 bqtools grep sample.cbq ACGTACGT --range ..12
 
 # match and output R1 only
-bqtools grep sample.cbq ACGTACGT -m 1 -o hits_R1.fq
+bqtools grep sample.cbq ACGTACGT -s 1 -o hits_R1.fq
 ```
 
-`SEG` is a 1-based index, a name from the file's `segments` metadata (`R1`, `R2`, ... when it has none), or a comma-separated list of them. Positional patterns match any segment. [`--mate`](../commands/grep.md#grep--mate) takes the same names and lists (`-m 1`, `-m R1,I1`): it restricts every pattern to those segments and writes only them.
+`SEG` is a 1-based index, a name from the file's `segments` metadata (`R1`, `R2`, ... when it has none), or a comma-separated list of them. Positional patterns match any segment. [`--seg`](../commands/grep.md#grep--seg) takes the same names and lists (`-s 1`, `-s R1,I1`): it restricts every pattern to those segments and writes only them.
 
 !!! tip
     Anchoring a barcode with [`--range`](../commands/grep.md#grep--range) is faster and avoids hits deeper in the read.

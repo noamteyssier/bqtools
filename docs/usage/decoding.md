@@ -26,7 +26,7 @@ Paired records are interleaved unless split with [`--prefix`](../commands/decode
 bqtools decode sample.cbq --prefix sample -f q -c g
 
 # only R1
-bqtools decode sample.cbq -o sample_R1.fastq.gz -m 1
+bqtools decode sample.cbq -o sample_R1.fastq.gz -s 1
 ```
 
 Records with more segments split into one file each: `{prefix}_R1`, `{prefix}_R2`, `{prefix}_R3`, ... A file whose `segments` metadata entry names its segments (e.g. written with `encode --meta segments=R1,R2,I1`) is split into `{prefix}_R1`, `{prefix}_R2`, `{prefix}_I1` instead.
@@ -76,11 +76,11 @@ bqtools cat lane1.cbq lane2.cbq -o merged.cbq
 The output keeps the input's variant, so the extension must match.
 
 ```bash
-# both mates
+# every segment
 bqtools revcomp sample.cbq -o sample.rc.cbq
 
 # only R2
-bqtools revcomp sample.cbq -o sample.rc.cbq -M 2
+bqtools revcomp sample.cbq -o sample.rc.cbq -s 2
 ```
 
 !!! tip

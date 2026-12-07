@@ -50,7 +50,7 @@ bqtools verify a.cbq b.cbq
 bqtools verify reads.cbq --skip-headers
 
 # only R1
-bqtools verify sample.cbq -M 1
+bqtools verify sample.cbq -s 1
 ```
 
 !!! note
