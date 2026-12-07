@@ -11,4 +11,4 @@ pub mod split;
 mod utils;
 pub mod verify;
 
-pub use utils::{compress_passthrough, match_output, CompressionType};
+pub use utils::{check_segments_meta, compress_passthrough, match_output, CompressionType};

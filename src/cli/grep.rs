@@ -171,9 +171,8 @@ impl GrepArgs {
             let target = Target::Segments(SegRef::resolve_all(refs, labels)?);
             sets.add(target, [Pattern::new(pattern)]);
         }
-        let mut file_sets = self.file_args.load_all_patterns(labels)?;
         sets.add(Target::Any, self.reg.iter().map(Pattern::new));
-        for set in file_sets.0.drain(..) {
+        for set in self.file_args.load_all_patterns(labels)?.0 {
             sets.add(set.target, set.patterns);
         }
         Ok(sets)

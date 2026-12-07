@@ -1,6 +1,7 @@
 use std::io::Write;
 
 use anyhow::Result;
+use binseq::BinseqRecord;
 
 use crate::cli::FileFormat;
 use crate::types::BoxedWriter;
@@ -136,12 +137,15 @@ pub struct Batch {
     mixed: Vec<u8>,
     /// One buffer per segment when writing to split files
     parts: Vec<Vec<u8>>,
+    /// Placeholder qualities for records without them
+    qual: Vec<u8>,
 }
 impl Batch {
     pub fn new(writer: &SplitWriter) -> Self {
         Self {
             mixed: Vec::new(),
             parts: vec![Vec::new(); writer.num_parts()],
+            qual: Vec::new(),
         }
     }
 
@@ -150,18 +154,30 @@ impl Batch {
         self.parts.iter_mut().for_each(Vec::clear);
     }
 
-    /// Appends segment `i` to its own output when split, else to the interleaved one.
-    pub fn push(
+    /// Appends the segments of `record` selected by `mask`, each to its own output when
+    /// split, else to the interleaved one; segment `i` is colored with `hits[i]` if given.
+    pub fn push_record<R: BinseqRecord>(
         &mut self,
-        i: usize,
-        read: SeqRead,
-        hits: Option<&mut Vec<Interval>>,
+        record: &R,
+        mask: &[bool],
+        mut hits: Option<&mut [Vec<Interval>]>,
         format: FileFormat,
     ) -> std::io::Result<()> {
-        let buf = match self.parts.get_mut(i) {
-            Some(buf) => buf,
-            None => &mut self.mixed,
-        };
-        write_record(buf, read, hits, format)
+        let has_quality = record.has_quality();
+        for seg in record.segments().filter(|seg| mask[seg.index()]) {
+            let i = seg.index();
+            let read = SeqRead {
+                header: seg.header(),
+                seq: seg.seq(),
+                qual: if has_quality {
+                    seg.qual()
+                } else {
+                    fill_qual(&mut self.qual, seg.len())
+                },
+            };
+            let buf = self.parts.get_mut(i).unwrap_or(&mut self.mixed);
+            write_record(buf, read, hits.as_deref_mut().map(|h| &mut h[i]), format)?;
+        }
+        Ok(())
     }
 }

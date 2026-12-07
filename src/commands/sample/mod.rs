@@ -74,9 +74,7 @@ pub fn run(args: &SampleCommand) -> Result<()> {
     {
         return run_binseq(args);
     }
-    if !args.meta.metadata.is_empty() {
-        anyhow::bail!("`--meta` needs a cbq output (`-o out.cbq`)");
-    }
+    args.meta.check(None, 0)?;
     run_with(&args.input, &args.output, |range| make_sample(args, range))?;
     Ok(())
 }

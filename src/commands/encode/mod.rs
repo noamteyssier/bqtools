@@ -299,7 +299,13 @@ fn warn_skipped(num_given: usize, num_kept: usize) {
 }
 
 pub fn run(args: &EncodeCommand) -> Result<()> {
-    check_segments_meta(args)?;
+    // the `segments` entry must name each segment of the records
+    let n = match args.input.segments {
+        Some(n) => n.into(),
+        None if args.input.paired() || args.input.interleaved => 2,
+        None => 1,
+    };
+    crate::commands::utils::check_segments_meta(&args.output.metadata, n)?;
     if args.input.manifest.is_some() {
         trace!("launching encode-manifest");
         run_manifest(args)
@@ -315,16 +321,6 @@ pub fn run(args: &EncodeCommand) -> Result<()> {
             }
         })
     }
-}
-
-/// Rejects a `segments` metadata entry that does not name every segment of the records.
-fn check_segments_meta(args: &EncodeCommand) -> Result<()> {
-    let n = match args.input.segments {
-        Some(n) => n.into(),
-        None if args.input.paired() || args.input.interleaved => 2,
-        None => 1,
-    };
-    crate::commands::utils::check_segments_meta(&args.output.metadata, n)
 }
 
 #[cfg(test)]

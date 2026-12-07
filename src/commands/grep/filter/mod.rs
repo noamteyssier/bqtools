@@ -73,7 +73,7 @@ mod matcher_unit_tests {
             let mut spans = Spans::default();
             self.primary.hit(&[sequence], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            matches.extend(spans.take(0));
+            matches.extend(std::mem::take(&mut spans.0[0]));
             satisfied(&bits, and_logic)
         }
 
@@ -91,7 +91,7 @@ mod matcher_unit_tests {
             self.secondary
                 .hit(&[b"", sequence], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            matches.extend(spans.take(1));
+            matches.extend(std::mem::take(&mut spans.0[1]));
             satisfied(&bits, and_logic)
         }
 
@@ -108,8 +108,8 @@ mod matcher_unit_tests {
             self.either
                 .hit(&[primary, secondary], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            smatches.extend(spans.take(0));
-            xmatches.extend(spans.take(1));
+            smatches.extend(std::mem::take(&mut spans.0[0]));
+            xmatches.extend(std::mem::take(&mut spans.0[1]));
             satisfied(&bits, and_logic)
         }
     }

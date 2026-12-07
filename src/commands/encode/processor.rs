@@ -15,6 +15,22 @@ use std::sync::Mutex;
 
 use crate::commands::utils::{copy_record, with_segments};
 
+/// Calls `f` with a record of the FASTX `records` of one spot, one segment each.
+pub fn with_spot<Rf: paraseq::Record, T>(
+    records: &[Rf],
+    f: impl FnOnce(SequencingRecord<'_>) -> T,
+) -> T {
+    // paraseq spots hold at most MAX_ARITY (8) records, so no allocation per record
+    let seqs: [_; MAX_INLINE_SEGMENTS] =
+        std::array::from_fn(|i| records.get(i).map(paraseq::Record::seq));
+    let seg = |i: usize| {
+        SequencingSegment::new(seqs[i].as_deref().unwrap_or_default())
+            .opt_qual(records[i].qual())
+            .header(records[i].id())
+    };
+    with_segments(records.len(), seg, None, f)
+}
+
 pub struct Encoder<W: Write + Send> {
     /// Thread-local writer for the encoder.
     t_writer: BinseqWriter<Vec<u8>>,
@@ -67,16 +83,7 @@ impl<W: Write + Send> Encoder<W> {
 
     /// Pushes the FASTX records of one spot, one segment each.
     fn process_records<Rf: paraseq::Record>(&mut self, records: &[Rf]) -> paraseq::Result<()> {
-        // paraseq spots hold at most MAX_ARITY (8) records, so no allocation per record
-        let seqs: [_; MAX_INLINE_SEGMENTS] =
-            std::array::from_fn(|i| records.get(i).map(paraseq::Record::seq));
-        let seg = |i: usize| {
-            SequencingSegment::new(seqs[i].as_deref().unwrap_or_default())
-                .opt_qual(records[i].qual())
-                .header(records[i].id())
-        };
-        with_segments(records.len(), seg, None, |rec| self.push(&rec))
-            .map_err(IntoParaseqError::into_paraseq_error)
+        with_spot(records, |rec| self.push(&rec)).map_err(IntoParaseqError::into_paraseq_error)
     }
 
     fn batch_complete(&mut self) -> binseq::Result<()> {

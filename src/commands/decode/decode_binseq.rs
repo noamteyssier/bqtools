@@ -6,7 +6,7 @@ use binseq::Result;
 use rand::{RngExt, SeedableRng};
 use std::sync::Mutex;
 
-use super::{fill_qual, Batch, SeqRead, SplitWriter};
+use super::{Batch, SplitWriter};
 use crate::cli::FileFormat;
 
 /// A struct for decoding BINSEQ data back to FASTQ format.
@@ -17,8 +17,6 @@ pub struct Decoder {
 
     /// Local count of records
     local_count: usize,
-    /// Placeholder quality buffer
-    qual: Vec<u8>,
 
     /// Options
     format: FileFormat,
@@ -42,7 +40,6 @@ impl Decoder {
         Decoder {
             batch: Batch::new(&writer),
             local_count: 0,
-            qual: Vec::new(),
             format,
             mask,
             sample,
@@ -105,24 +102,8 @@ impl ParallelProcessor for Decoder {
             }
         }
 
-        let has_quality = record.has_quality();
-        for seg in record.segments() {
-            let i = seg.index();
-            if !self.mask[i] {
-                continue;
-            }
-            let qual = if has_quality {
-                seg.qual()
-            } else {
-                fill_qual(&mut self.qual, seg.len())
-            };
-            let read = SeqRead {
-                header: seg.header(),
-                seq: seg.seq(),
-                qual,
-            };
-            self.batch.push(i, read, None, self.format)?;
-        }
+        self.batch
+            .push_record(&record, &self.mask, None, self.format)?;
 
         self.local_count += 1;
         Ok(())

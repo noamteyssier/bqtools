@@ -101,16 +101,6 @@ impl PatternCollection {
     pub fn iter(&self) -> std::slice::Iter<'_, Pattern> {
         self.0.iter()
     }
-
-    /// Takes all patterns from `other` and moves them into this collection.
-    pub fn ingest(&mut self, other: &mut Self) {
-        self.0.append(&mut other.0);
-    }
-
-    /// Clears all patterns from this collection.
-    pub fn clear(&mut self) {
-        self.0.clear();
-    }
 }
 /// The segments a pattern set is searched in.
 #[derive(Clone, Debug, PartialEq, Eq)]

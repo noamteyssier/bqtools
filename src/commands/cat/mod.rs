@@ -12,8 +12,7 @@ use crate::{
     commands::{
         encode::processor::Encoder,
         utils::{
-            cbq_builder, check_segments_meta, reader_metadata, record_fields, settle_from_file,
-            warn_deprecated_write,
+            cbq_builder, reader_metadata, record_fields, settle_from_file, warn_deprecated_write,
         },
     },
 };
@@ -96,13 +95,7 @@ pub fn run(args: CatCommand) -> Result<()> {
             mode.name()
         );
     }
-    if mode != BinseqMode::Cbq && !args.output.meta.metadata.is_empty() {
-        bail!(
-            "`--meta` needs cbq output; {} stores no metadata",
-            mode.name()
-        );
-    }
-    check_segments_meta(&args.output.meta.metadata, first.num_segments())?;
+    args.output.meta.check(Some(mode), first.num_segments())?;
     match mode {
         // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),
