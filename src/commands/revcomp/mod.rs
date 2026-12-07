@@ -1,29 +1,23 @@
 mod processor;
 
 use anyhow::Result;
-use binseq::BinseqReader;
-use log::{info, warn};
+use log::info;
 
 use crate::{
-    cli::{Mate, RevcompCommand},
-    commands::utils::builder_from_reader,
+    cli::RevcompCommand,
+    commands::utils::{builder_from_reader, segment_labels},
 };
 use processor::RevCompProcessor;
 
 pub fn run(args: &RevcompCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
-    let mate = if !reader.is_paired() && args.mate != Mate::Both {
-        warn!("Ignoring `--mate/-M` flag as only single channel found in file");
-        Mate::Both
-    } else {
-        args.mate
-    };
+    let reader = args.input.reader()?;
+    let mask = args.mate.mask(&segment_labels(&reader))?;
 
     let range = args.input.range(reader.num_records()?)?;
-    let builder = builder_from_reader(&reader);
+    let builder = builder_from_reader(&reader, args.input.path())?;
     let ohandle = args.output.as_writer(args.input.mode()?)?;
     let writer = builder.build(ohandle)?;
-    let mut processor = RevCompProcessor::new(writer, mate)?;
+    let mut processor = RevCompProcessor::new(writer, mask)?;
 
     reader.process_parallel_range(processor.clone(), args.output.threads(), range)?;
     processor.finish()?;

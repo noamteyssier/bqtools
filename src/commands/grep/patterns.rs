@@ -1,8 +1,6 @@
 use anyhow::{bail, Result};
 use log::debug;
 
-use crate::cli::Mate;
-
 /// Returns true if the pattern is a fixed DNA string (only ACGT).
 pub(crate) fn is_fixed(pattern: &[u8]) -> bool {
     !pattern.is_empty()
@@ -18,6 +16,14 @@ pub struct Pattern {
     pub sequence: Vec<u8>,
 }
 impl Pattern {
+    /// An unnamed pattern.
+    pub fn new(sequence: impl AsRef<[u8]>) -> Self {
+        Self {
+            name: None,
+            sequence: sequence.as_ref().to_vec(),
+        }
+    }
+
     /// Compile the sequence into a regex.
     pub fn to_regex(&self) -> Result<regex::bytes::Regex> {
         let seq_str = std::str::from_utf8(&self.sequence)?;
@@ -106,29 +112,80 @@ impl PatternCollection {
         self.0.clear();
     }
 }
-/// The primary-only, extended-only and either-sequence pattern sets.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct PatternSets {
-    pub pat1: PatternCollection,
-    pub pat2: PatternCollection,
-    pub pat: PatternCollection,
+/// The segments a pattern set is searched in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Target {
+    /// Every segment
+    Any,
+    /// These segments (0-based, sorted, no repeats)
+    Segments(Vec<usize>),
 }
-impl PatternSets {
-    fn each_mut(&mut self) -> [&mut PatternCollection; 3] {
-        [&mut self.pat1, &mut self.pat2, &mut self.pat]
+impl Target {
+    pub fn contains(&self, segment: usize) -> bool {
+        match self {
+            Self::Any => true,
+            Self::Segments(segments) => segments.contains(&segment),
+        }
     }
 
-    /// The three sets in numbering order: primary, extended, either.
-    pub fn each(&self) -> [&PatternCollection; 3] {
-        [&self.pat1, &self.pat2, &self.pat]
+    /// The segments of this target among those selected by `mask`.
+    fn restrict(&self, mask: &[bool]) -> Vec<usize> {
+        (0..mask.len())
+            .filter(|&i| mask[i] && self.contains(i))
+            .collect()
+    }
+}
+
+/// Patterns searched in the same segments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PatternSet {
+    pub target: Target,
+    pub patterns: PatternCollection,
+}
+
+/// Pattern sets, each searched in its target segments. Patterns are numbered
+/// consecutively across the sets, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PatternSets(pub Vec<PatternSet>);
+impl PatternSets {
+    /// Adds `patterns` to the set searched in `target`, creating it if needed.
+    pub fn add(&mut self, target: Target, patterns: impl IntoIterator<Item = Pattern>) {
+        let mut patterns = patterns.into_iter().peekable();
+        if patterns.peek().is_none() {
+            return;
+        }
+        if let Some(set) = self.0.iter_mut().find(|s| s.target == target) {
+            set.patterns.0.extend(patterns);
+        } else {
+            self.0.push(PatternSet {
+                target,
+                patterns: PatternCollection(patterns.collect()),
+            });
+        }
+    }
+
+    /// Primary-only, extended-only and any-segment sets (the pre-0.7 layout).
+    #[cfg(test)]
+    pub fn mates(
+        primary: PatternCollection,
+        extended: PatternCollection,
+        any: PatternCollection,
+    ) -> Self {
+        let mut sets = Self::default();
+        sets.add(Target::Segments(vec![0]), primary);
+        sets.add(Target::Segments(vec![1]), extended);
+        sets.add(Target::Any, any);
+        sets
+    }
+
+    /// The pattern collections in numbering order.
+    pub fn each(&self) -> impl Iterator<Item = &PatternCollection> {
+        self.0.iter().map(|s| &s.patterns)
     }
 
     /// Pattern names in numbering order (see [`Self::each`]).
     pub fn names(&self) -> Vec<String> {
-        self.each()
-            .into_iter()
-            .flat_map(PatternCollection::names)
-            .collect()
+        self.each().flat_map(PatternCollection::names).collect()
     }
 
     /// The same patterns as regexes that match them literally.
@@ -144,23 +201,32 @@ impl PatternSets {
                 .collect::<Result<_>>()
                 .map(PatternCollection)
         };
-        Ok(Self {
-            pat1: escape(&self.pat1)?,
-            pat2: escape(&self.pat2)?,
-            pat: escape(&self.pat)?,
-        })
+        self.0
+            .iter()
+            .map(|s| {
+                Ok(PatternSet {
+                    target: s.target.clone(),
+                    patterns: escape(&s.patterns)?,
+                })
+            })
+            .collect::<Result<_>>()
+            .map(Self)
     }
 
-    /// Total number of patterns across all three sets.
+    /// Total number of patterns across all sets.
     pub fn len(&self) -> usize {
-        self.pat1.len() + self.pat2.len() + self.pat.len()
+        self.each().map(PatternCollection::len).sum()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Reverse complement every pattern; errors on any non-ACGT pattern.
     pub fn reverse_complement(&mut self) -> Result<()> {
-        self.each_mut()
-            .into_iter()
-            .try_for_each(PatternCollection::reverse_complement)
+        self.0
+            .iter_mut()
+            .try_for_each(|s| s.patterns.reverse_complement())
     }
 
     /// Fixed-string (Aho-Corasick) matching applies when forced, or when every
@@ -169,7 +235,6 @@ impl PatternSets {
         let fixed = forced
             || self
                 .each()
-                .into_iter()
                 .flat_map(PatternCollection::iter)
                 .all(|p| is_fixed(&p.sequence));
         if fixed && !forced {
@@ -178,19 +243,24 @@ impl PatternSets {
         fixed
     }
 
-    /// Applies `--mate`: restricts every pattern to the selected mate, so no
-    /// match can occur on an ignored mate.
-    pub fn redistribute(&mut self, mate: Mate) -> Result<()> {
-        let (keep, drop, n) = match mate {
-            Mate::Both => return Ok(()),
-            Mate::One => (&mut self.pat1, &mut self.pat2, 1),
-            Mate::Two => (&mut self.pat2, &mut self.pat1, 2),
-        };
-        drop.clear();
-        keep.ingest(&mut self.pat);
-        if keep.is_empty() {
-            bail!("No patterns provided for mate {n}");
+    /// Applies `--mate`: restricts every pattern to the segments selected by
+    /// `mask`, dropping patterns whose segments are all unselected, so no match
+    /// can occur on an ignored segment.
+    pub fn restrict(&mut self, mask: &[bool]) -> Result<()> {
+        if mask.iter().all(|&m| m) {
+            return Ok(());
         }
+        let mut restricted = Self::default();
+        for set in std::mem::take(&mut self.0) {
+            let segments = set.target.restrict(mask);
+            if !segments.is_empty() {
+                restricted.add(Target::Segments(segments), set.patterns);
+            }
+        }
+        if restricted.is_empty() {
+            bail!("No patterns search the segments selected by `--mate`");
+        }
+        *self = restricted;
         Ok(())
     }
 }
@@ -269,7 +339,7 @@ mod reverse_complement_tests {
 
 #[cfg(test)]
 mod pattern_sets_tests {
-    use super::{is_fixed, Mate, Pattern, PatternCollection, PatternSets};
+    use super::{is_fixed, Pattern, PatternCollection, PatternSets, Target};
 
     fn pc(patterns: &[&[u8]]) -> PatternCollection {
         PatternCollection(
@@ -284,11 +354,7 @@ mod pattern_sets_tests {
     }
 
     fn sets(pat1: &[&[u8]], pat2: &[&[u8]], pat: &[&[u8]]) -> PatternSets {
-        PatternSets {
-            pat1: pc(pat1),
-            pat2: pc(pat2),
-            pat: pc(pat),
-        }
+        PatternSets::mates(pc(pat1), pc(pat2), pc(pat))
     }
 
     #[test]
@@ -334,27 +400,52 @@ mod pattern_sets_tests {
     fn test_redistribution_noop() {
         let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
         let before = s.clone();
-        s.redistribute(Mate::Both).unwrap();
+        s.restrict(&[true, true]).unwrap();
         assert_eq!(s, before);
     }
 
     #[test]
     fn test_redistribution_m1() {
         let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
-        s.redistribute(Mate::One).unwrap();
+        s.restrict(&[true, false]).unwrap();
         assert_eq!(s, sets(&[b"ACGT", b"TTTT", b"AC.GT"], &[], &[]));
     }
 
     #[test]
     fn test_redistribution_m2() {
         let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
-        s.redistribute(Mate::Two).unwrap();
+        s.restrict(&[false, true]).unwrap();
         assert_eq!(s, sets(&[], &[b"GGGG", b"AC.GT"], &[]));
     }
 
     #[test]
     fn test_redistribution_errors_without_patterns() {
-        assert!(sets(&[], &[b"GGGG"], &[]).redistribute(Mate::One).is_err());
-        assert!(sets(&[b"GGGG"], &[], &[]).redistribute(Mate::Two).is_err());
+        assert!(sets(&[], &[b"GGGG"], &[]).restrict(&[true, false]).is_err());
+        assert!(sets(&[b"GGGG"], &[], &[]).restrict(&[false, true]).is_err());
+    }
+
+    #[test]
+    fn test_restrict_keeps_selected_segments_of_each_target() {
+        let mut s = PatternSets::default();
+        s.add(Target::Any, pc(&[b"AAAA"]));
+        s.add(Target::Segments(vec![0, 2]), pc(&[b"CCCC"]));
+        s.add(Target::Segments(vec![1]), pc(&[b"GGGG"]));
+        s.restrict(&[false, true, true]).unwrap();
+        let mut want = PatternSets::default();
+        want.add(Target::Segments(vec![1, 2]), pc(&[b"AAAA"]));
+        want.add(Target::Segments(vec![2]), pc(&[b"CCCC"]));
+        want.add(Target::Segments(vec![1]), pc(&[b"GGGG"]));
+        assert_eq!(s, want);
+    }
+
+    #[test]
+    fn test_add_merges_equal_targets() {
+        let mut s = PatternSets::default();
+        s.add(Target::Segments(vec![0]), pc(&[b"AAAA"]));
+        s.add(Target::Any, pc(&[b"CCCC"]));
+        s.add(Target::Segments(vec![0]), pc(&[b"GGGG"]));
+        s.add(Target::Any, pc(&[]));
+        assert_eq!(s.0.len(), 2);
+        assert_eq!(s.names(), ["AAAA", "GGGG", "CCCC"]);
     }
 }

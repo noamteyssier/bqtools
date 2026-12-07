@@ -1,5 +1,4 @@
 use anyhow::Result;
-use binseq::BinseqReader;
 use log::trace;
 
 use crate::cli::QcCommand;
@@ -19,21 +18,19 @@ pub type QualAbundance = [usize; 94];
 pub const DEFAULT_QUAL_ABUNDANCE: QualAbundance = [0; 94];
 
 pub fn run(args: &QcCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
-    let paired = reader.is_paired();
-    let total_records = reader.num_records()?;
-    let range = args.input.range(total_records)?;
+    let reader = args.input.reader()?;
+    let num_segments = reader.num_segments();
+    let range = args.input.range(reader.num_records()?)?;
 
     let mut proc = proc::QcProcessor::new(
         &args.qc,
         range.start,
         args.input.path().to_string(),
-        range.len(),
-        paired,
+        num_segments,
     )?;
 
     trace!("Processing span: {}..{}", range.start, range.end);
-    reader.process_parallel_range(proc.clone(), args.qc.threads, range)?;
+    crate::commands::utils::process(reader, proc.clone(), args.qc.threads, range)?;
     proc.finish()?;
 
     Ok(())
@@ -81,7 +78,7 @@ mod tests {
             let summary = std::fs::read_to_string(outdir.path().join("summary.md"))?;
             assert!(summary.contains("# BQtools QC Report"), "mode={mode:?}");
             assert!(summary.contains("| Reads | 200 |"), "mode={mode:?}");
-            assert!(summary.contains("| Paired | false |"), "mode={mode:?}");
+            assert!(summary.contains("| Segments | 1 |"), "mode={mode:?}");
             assert!(
                 summary.contains("## Per-Base Sequence Quality"),
                 "mode={mode:?}"
@@ -143,7 +140,7 @@ mod tests {
 
             let summary = std::fs::read_to_string(outdir.path().join("summary.md"))?;
             assert!(summary.contains("| Reads | 150 |"), "mode={mode:?}");
-            assert!(summary.contains("| Paired | true |"), "mode={mode:?}");
+            assert!(summary.contains("| Segments | 2 |"), "mode={mode:?}");
             assert!(summary.contains("### R1"), "mode={mode:?}");
             assert!(summary.contains("### R2"), "mode={mode:?}");
         }
@@ -163,7 +160,7 @@ mod tests {
             outdir.path().join("summary.json"),
         )?)?;
         assert_eq!(v["reads"], 100);
-        assert_eq!(v["paired"], false);
+        assert_eq!(v["segments"], 1);
         assert!(v["modules"].is_object());
         assert!(
             v["modules"]["sequence_length"]["R1"]["min"]
@@ -191,7 +188,7 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(
             outdir.path().join("summary.json"),
         )?)?;
-        assert_eq!(v["paired"], true);
+        assert_eq!(v["segments"], 2);
         assert!(
             v["modules"]["sequence_length"]["R2"]["min"]
                 .as_u64()

@@ -117,19 +117,19 @@ dependencies = [
 
 [[package]]
 name = "binseq"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2b47ec44a9c80f535d910111a561dddba6c47212e95a90952e2571a232bf0016"
+version = "0.12.0"
+source = "git+https://github.com/noamteyssier/binseq?branch=dev-0.12.0#286985335ec8bd6888467add75ba71197bb8f794"
 dependencies = [
  "anyhow",
  "bitnuc 0.4.1",
  "bitnuc 0.5.7",
  "bytemuck",
- "itoa",
  "memmap2",
+ "phrase-codec",
  "rand",
  "sucds",
  "thiserror 2.0.21",
+ "xxhash-rust",
  "zstd",
 ]
 
@@ -193,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "bqtools"
-version = "0.6.3"
+version = "0.7.0"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -1266,6 +1266,12 @@ name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
+
+[[package]]
+name = "phrase-codec"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4766b88e3cfaa49e31cf532056740b5c93dd8521d2d43af43d49a1acf7bdda3b"
 
 [[package]]
 name = "pin-project-lite"

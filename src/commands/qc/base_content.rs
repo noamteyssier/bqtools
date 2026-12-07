@@ -5,7 +5,7 @@ use binseq::BinseqRecord;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::report::{add_assign, pct, table, write_tsv, Hist, Pair};
+use super::report::{add_assign, pct, table, write_tsv, Hist, PerSegment};
 
 const NUM_BASES: usize = 5;
 const IDX_A: usize = 0;
@@ -182,11 +182,10 @@ impl Hist for BaseContentHistogram {
 }
 
 #[derive(Clone, Default)]
-pub struct PerBaseSequenceContent(Pair<BaseContentHistogram>);
+pub struct PerBaseSequenceContent(PerSegment<BaseContentHistogram>);
 impl PerBaseSequenceContent {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.sseq());
-        self.0.t[1].push(record.xseq());
+        self.0.push(record, |h, seg| h.push(seg.seq()));
     }
 
     pub fn sync_final(&mut self) {

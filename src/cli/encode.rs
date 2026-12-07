@@ -22,6 +22,8 @@ impl EncodeCommand {
             Ok(None)
         } else if self.input.is_stdin() {
             bail!("Output path must be provided if using stdin")
+        } else if self.input.segments.is_some() && self.input.num_files() > 1 {
+            bail!("Output path must be provided when encoding `--segments` from multiple files")
         } else if self.input.num_files() > 1 + usize::from(self.input.paired()) {
             bail!("Output path must be provided if collating multiple files")
         } else {

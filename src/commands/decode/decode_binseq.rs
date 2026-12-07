@@ -7,7 +7,7 @@ use rand::{RngExt, SeedableRng};
 use std::sync::Mutex;
 
 use super::{fill_qual, Batch, SeqRead, SplitWriter};
-use crate::cli::{FileFormat, Mate};
+use crate::cli::FileFormat;
 
 /// A struct for decoding BINSEQ data back to FASTQ format.
 #[derive(Clone)]
@@ -17,14 +17,13 @@ pub struct Decoder {
 
     /// Local count of records
     local_count: usize,
-    /// Quality buffer (primary)
-    squal: Vec<u8>,
-    /// Quality buffer (extended)
-    xqual: Vec<u8>,
+    /// Placeholder quality buffer
+    qual: Vec<u8>,
 
     /// Options
     format: FileFormat,
-    mate: Mate,
+    /// Segments to write
+    mask: Vec<bool>,
     /// Optional keep-filter
     sample: Option<Sample>,
 
@@ -37,16 +36,15 @@ impl Decoder {
     pub fn new(
         writer: SplitWriter,
         format: FileFormat,
-        mate: Mate,
+        mask: Vec<bool>,
         sample: Option<Sample>,
     ) -> Self {
         Decoder {
             batch: Batch::new(&writer),
             local_count: 0,
-            squal: Vec::new(),
-            xqual: Vec::new(),
+            qual: Vec::new(),
             format,
-            mate,
+            mask,
             sample,
             global_writer: Arc::new(Mutex::new(writer)),
             num_records: Arc::new(AtomicUsize::new(0)),
@@ -107,37 +105,24 @@ impl ParallelProcessor for Decoder {
             }
         }
 
-        let sbuf = record.sseq();
-        let xbuf = record.xseq();
-
-        // decode sequences
-        let squal = if record.has_quality() {
-            record.squal()
-        } else {
-            fill_qual(&mut self.squal, sbuf.len())
-        };
-
-        let xqual = if record.is_paired() && record.has_quality() {
-            record.xqual()
-        } else {
-            fill_qual(&mut self.xqual, xbuf.len())
-        };
-
-        self.batch.push_pair(
-            self.mate,
-            SeqRead {
-                header: record.sheader(),
-                seq: sbuf,
-                qual: squal,
-            },
-            SeqRead {
-                header: record.xheader(),
-                seq: xbuf,
-                qual: xqual,
-            },
-            None,
-            self.format,
-        )?;
+        let has_quality = record.has_quality();
+        for seg in record.segments() {
+            let i = seg.index();
+            if !self.mask[i] {
+                continue;
+            }
+            let qual = if has_quality {
+                seg.qual()
+            } else {
+                fill_qual(&mut self.qual, seg.len())
+            };
+            let read = SeqRead {
+                header: seg.header(),
+                seq: seg.seq(),
+                qual,
+            };
+            self.batch.push(i, read, None, self.format)?;
+        }
 
         self.local_count += 1;
         Ok(())

@@ -1,4 +1,11 @@
-use std::{io::Write, path::PathBuf};
+use std::{
+    io::Write,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 use crate::{
     cli::QcOptions,
@@ -26,8 +33,10 @@ pub struct QcProcessor {
     outdir: PathBuf,
     modules: Vec<QcModuleType>,
     input_path: String,
-    num_records: usize,
-    paired: bool,
+    /// Records this thread has seen, added to `num_records` when it completes.
+    local_records: usize,
+    num_records: Arc<AtomicUsize>,
+    num_segments: usize,
     json: bool,
 }
 impl QcProcessor {
@@ -36,8 +45,7 @@ impl QcProcessor {
         opts: &QcOptions,
         span_start: usize,
         input_path: String,
-        num_records: usize,
-        paired: bool,
+        num_segments: usize,
     ) -> Result<Self> {
         let mut modules = Vec::default();
         trace!("Loading QC modules...");
@@ -72,8 +80,9 @@ impl QcProcessor {
             outdir: PathBuf::from(&opts.outdir),
             modules,
             input_path,
-            num_records,
-            paired,
+            local_records: 0,
+            num_records: Arc::default(),
+            num_segments,
             json: opts.json,
         })
     }
@@ -103,8 +112,8 @@ impl QcProcessor {
             .collect();
         let report = serde_json::json!({
             "input": self.input_path,
-            "reads": self.num_records,
-            "paired": self.paired,
+            "reads": self.num_records.load(Ordering::Relaxed),
+            "segments": self.num_segments,
             "modules": modules,
         });
         let handle = match_output(Some(self.outdir.join("summary.json")))?;
@@ -126,8 +135,11 @@ impl QcProcessor {
                 &["Metric", "Value"],
                 &[
                     vec!["Input".into(), self.input_path.clone()],
-                    vec!["Reads".into(), self.num_records.to_string()],
-                    vec!["Paired".into(), self.paired.to_string()],
+                    vec![
+                        "Reads".into(),
+                        self.num_records.load(Ordering::Relaxed).to_string(),
+                    ],
+                    vec!["Segments".into(), self.num_segments.to_string()],
                 ],
             )
         )?;
@@ -149,11 +161,14 @@ impl ParallelProcessor for QcProcessor {
         record: R,
     ) -> binseq::Result<()> {
         self.modules.iter_mut().for_each(|m| m.push(&record));
+        self.local_records += 1;
         Ok(())
     }
 
     fn on_thread_complete(&mut self) -> binseq::Result<()> {
         self.modules.iter_mut().for_each(QcModuleType::sync_final);
+        self.num_records
+            .fetch_add(std::mem::take(&mut self.local_records), Ordering::Relaxed);
         Ok(())
     }
 }

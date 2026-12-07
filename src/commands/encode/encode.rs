@@ -1,11 +1,12 @@
 use std::io::Write;
 
 use anyhow::{bail, Result};
-use binseq::BinseqWriterBuilder;
+use binseq::{cbq, BinseqWriterBuilder, SequencingSegment};
 use log::trace;
 use paraseq::{
     fastx::{self},
-    prelude::{PairedParallelProcessor, ParallelProcessor},
+    prelude::{MultiParallelProcessor, PairedParallelProcessor, ParallelProcessor},
+    Record,
 };
 
 use crate::{
@@ -16,6 +17,7 @@ use crate::{
             utils::{get_interleaved_sequence_len, get_sequence_len},
         },
         match_output,
+        utils::{settle_codecs, with_segments, CODEC_SAMPLE_SIZE},
     },
     types::BoxedReader,
 };
@@ -36,9 +38,8 @@ pub fn encode_collection(
     let ohandle = match_output(opath)?;
     let mut builder = builder(mode, &config);
 
-    if !matches!(collection.collection_type(), fastx::CollectionType::Single) {
-        builder = builder.paired(true);
-    }
+    let (n_readers, per_reader) = spot_shape(collection.collection_type());
+    builder = builder.segments((n_readers * per_reader) as u8);
 
     // insert the slen and xlen on the builder for BQ
     if matches!(mode, BinseqMode::Bq) {
@@ -63,10 +64,77 @@ pub fn encode_collection(
             }
         }
     }
+    if matches!(mode, BinseqMode::Cbq) && config.quality {
+        builder = settle_codecs(builder, |w| sample_collection(&mut collection, w))?;
+    }
     let writer = builder.build(ohandle)?;
     let mut processor = Encoder::new(writer)?;
     process_collection(collection, &mut processor, config.threads)?;
     finish(&mut processor)
+}
+
+/// Readers per spot and consecutive records per reader in a spot; their product is the
+/// number of segments per record.
+fn spot_shape(ctype: fastx::CollectionType) -> (usize, usize) {
+    match ctype {
+        fastx::CollectionType::Single => (1, 1),
+        fastx::CollectionType::Paired => (2, 1),
+        fastx::CollectionType::Interleaved => (1, 2),
+        fastx::CollectionType::Multi { arity } => (arity, 1),
+        fastx::CollectionType::InterleavedMulti { arity } => (1, arity),
+    }
+}
+
+/// Pushes the first records of the collection's first spot of inputs as a codec sample,
+/// then rewinds the readers.
+fn sample_collection(
+    collection: &mut fastx::Collection<BoxedReader>,
+    w: &mut cbq::ColumnarBlockWriter<std::io::Sink>,
+) -> Result<()> {
+    let (n_readers, per_reader) = spot_shape(collection.collection_type());
+    let inner = collection.inner_mut();
+    let mut sets = Vec::new();
+    for reader in &mut inner[..n_readers] {
+        let mut rset = reader.new_record_set_with_size(CODEC_SAMPLE_SIZE * per_reader);
+        rset.fill(reader)?;
+        sets.push(rset);
+    }
+    push_sample_spots(&sets, per_reader, w)?;
+    for (reader, rset) in inner.iter_mut().zip(&mut sets) {
+        reader.reload(rset)?;
+    }
+    Ok(())
+}
+
+/// Pushes spots of `per_reader` consecutive records from each of `sets` until a set runs out.
+fn push_sample_spots(
+    sets: &[fastx::RecordSet],
+    per_reader: usize,
+    w: &mut cbq::ColumnarBlockWriter<std::io::Sink>,
+) -> Result<()> {
+    let mut iters: Vec<_> = sets.iter().map(fastx::RecordSet::iter).collect();
+    let mut spot = Vec::new();
+    'spots: loop {
+        spot.clear();
+        for it in &mut iters {
+            for _ in 0..per_reader {
+                match it.next() {
+                    Some(rec) => spot.push(rec?),
+                    None => break 'spots,
+                }
+            }
+        }
+        let spot_seqs: Vec<_> = spot.iter().map(Record::seq).collect();
+        let seg = |i: usize| {
+            SequencingSegment::new(&spot_seqs[i])
+                .opt_qual(spot[i].qual())
+                .header(spot[i].id())
+        };
+        if !with_segments(spot.len(), seg, None, |rec| w.push_sample(rec))? {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn process_collection<P>(
@@ -76,16 +144,12 @@ fn process_collection<P>(
 ) -> Result<()>
 where
     P: for<'a> ParallelProcessor<fastx::RefRecord<'a>>
-        + for<'a> PairedParallelProcessor<fastx::RefRecord<'a>>,
+        + for<'a> PairedParallelProcessor<fastx::RefRecord<'a>>
+        + for<'a> MultiParallelProcessor<fastx::RefRecord<'a>>,
 {
-    let kind = match collection.collection_type() {
-        fastx::CollectionType::Single => "single",
-        fastx::CollectionType::Paired => "paired",
-        fastx::CollectionType::Interleaved => "interleaved",
-        _ => bail!("Unsupported collection type"),
-    };
     trace!(
-        "Processing {kind} collection of size {}",
+        "Processing {:?} collection of size {}",
+        collection.collection_type(),
         collection.inner().len()
     );
     match collection.collection_type() {
@@ -93,14 +157,23 @@ where
         fastx::CollectionType::Paired => {
             collection.process_parallel_paired(processor, threads, None)?;
         }
-        _ => collection.process_parallel_interleaved(processor, threads, None)?,
+        fastx::CollectionType::Interleaved => {
+            collection.process_parallel_interleaved(processor, threads, None)?;
+        }
+        fastx::CollectionType::Multi { .. } => {
+            collection.process_parallel_multi(processor, threads, None)?;
+        }
+        fastx::CollectionType::InterleavedMulti { .. } => {
+            collection.process_parallel_multi_interleaved(processor, threads, None)?;
+        }
     }
     Ok(())
 }
 
 /// Common writer settings for every input type.
 fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
-    BinseqWriterBuilder::new(mode.into())
+    crate::commands::utils::warn_deprecated_write(mode);
+    let builder = BinseqWriterBuilder::new(mode.into())
         .block_size(config.block_size)
         .compression(config.compress)
         .compression_level(config.compression_level)
@@ -108,6 +181,12 @@ fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
         .quality(config.quality)
         .policy(config.policy)
         .bitsize(config.bitsize)
+        .codec_policy(cbq::Attribute::Quality, config.quality_codec)
+        .codec_policy(cbq::Attribute::Headers, config.header_codec);
+    config
+        .metadata
+        .iter()
+        .fold(builder, |b, (key, value)| b.metadata(key, value))
 }
 
 /// Finish the writer and return the `(written, skipped)` record counts.
@@ -121,7 +200,7 @@ pub fn encode_htslib(
     inpath: Option<&str>,
     opath: Option<&str>,
     mode: BinseqMode,
-    config: BinseqConfig,
+    config: &BinseqConfig,
     paired: bool,
 ) -> Result<(usize, usize)> {
     use super::utils::get_sequence_len_htslib;
@@ -129,7 +208,7 @@ pub fn encode_htslib(
     use paraseq::{htslib, prelude::*};
 
     let ohandle = match_output(opath)?;
-    let mut builder = builder(mode, &config).paired(paired);
+    let mut builder = builder(mode, config).paired(paired);
 
     if matches!(mode, BinseqMode::Bq) {
         // stdin cannot be read twice to probe the sequence length
@@ -139,6 +218,8 @@ pub fn encode_htslib(
         builder = builder.slen(slen).xlen(xlen);
     }
     let reader = htslib::Reader::from_optional_path(inpath)?;
+    // ponytail: no codec sample here (htslib readers cannot rewind), so with `--quality-codec
+    // auto` each thread trials its own first block; sample via a second reader if it matters.
     let writer = builder.build(ohandle)?;
     let mut processor = Encoder::new(writer)?;
     if paired {

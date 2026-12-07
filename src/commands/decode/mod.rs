@@ -1,34 +1,34 @@
 mod decode_binseq;
 mod utils;
 
-use crate::cli::{DecodeCommand, FileFormat, InputBinseq, Mate, OutputFile};
+use crate::cli::{DecodeCommand, FileFormat, InputBinseq, OutputFile};
 pub use decode_binseq::{Decoder, Sample};
 pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 
 use anyhow::{bail, Result};
-use binseq::prelude::*;
-use log::{info, warn};
+use binseq::BinseqReader;
 
-pub fn build_writer(args: &OutputFile, format: FileFormat, paired: bool) -> Result<SplitWriter> {
-    // Split writer
+use crate::commands::utils::segment_labels;
+use log::info;
+
+/// A writer for the records of `reader`: one file per segment with `--prefix`, named
+/// after [`segment_labels`].
+pub fn build_writer(
+    args: &OutputFile,
+    format: FileFormat,
+    reader: &BinseqReader,
+) -> Result<SplitWriter> {
+    let num_segments = reader.num_segments();
     if args.prefix.is_some() {
-        if !paired {
-            bail!("Cannot split file into two. No extended sequence channel");
+        if num_segments < 2 {
+            bail!("Cannot split single-segment records into separate files");
         }
-        if args.mate != Mate::Both {
-            bail!("`--prefix` writes both mates to separate files; use `-o` with `--mate 1|2`");
+        if !args.mate.is_all() {
+            bail!("`--prefix` writes every segment to its own file; use `-o` with `--mate`");
         }
-        let (r1, r2) = args.as_paired_writer(format)?;
-        Ok(SplitWriter::Split {
-            left: r1,
-            right: r2,
-        })
+        let labels = segment_labels(reader);
+        Ok(SplitWriter::Split(args.as_split_writers(format, &labels)?))
     } else {
-        if !paired && args.mate != Mate::Both {
-            warn!("Ignoring `--mate/-m` flag as only single channel found in file");
-        }
-
-        // Interleaved writer
         Ok(SplitWriter::Interleaved {
             inner: args.as_writer()?,
         })
@@ -41,17 +41,13 @@ pub fn run_with(
     output: &OutputFile,
     sample: impl FnOnce(std::ops::Range<usize>) -> Option<Sample>,
 ) -> Result<Decoder> {
-    let reader = BinseqReader::new(input.path())?;
+    let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
     let format = output.format()?;
-    let writer = build_writer(output, format, reader.is_paired())?;
-    let mate = if reader.is_paired() {
-        output.mate
-    } else {
-        Mate::One
-    };
-    let proc = Decoder::new(writer, format, mate, sample(range.clone()));
-    reader.process_parallel_range(proc.clone(), output.threads(), range)?;
+    let writer = build_writer(output, format, &reader)?;
+    let mask = output.mate.mask(&segment_labels(&reader))?;
+    let proc = Decoder::new(writer, format, mask, sample(range.clone()));
+    crate::commands::utils::process(reader, proc.clone(), output.threads(), range)?;
     Ok(proc)
 }
 

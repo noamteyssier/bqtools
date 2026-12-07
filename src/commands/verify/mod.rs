@@ -2,11 +2,13 @@ mod processor;
 
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
-use clap::ValueEnum;
 use log::warn;
 use serde::Serialize;
 
-use crate::cli::{InputBinseq, Mate, VerifyCommand, VerifyOptions};
+use crate::{
+    cli::{InputBinseq, VerifyCommand, VerifyOptions},
+    commands::utils::segment_labels,
+};
 use processor::{FieldMask, VerifyProcessor};
 
 /// Whether `reader`'s underlying file actually stores per-record headers.
@@ -23,6 +25,7 @@ fn reader_has_headers(reader: &BinseqReader) -> bool {
         BinseqReader::Bq(_) => false,
         BinseqReader::Vbq(reader) => reader.header().headers,
         BinseqReader::Cbq(reader) => reader.header().has_headers(),
+        BinseqReader::CbqStream(reader) => reader.header().has_headers(),
         _ => unimplemented!("Unrecognized reader type"),
     }
 }
@@ -64,18 +67,18 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         input: path.to_string(),
         span: args.span,
     };
-    let reader = BinseqReader::new(path)?;
-    if args.opts.mate == Mate::Two && !reader.is_paired() {
-        bail!(
-            "`--mate/-M 2` was requested but `{path}` is single-channel (no extended/mate-2 \
-             sequence); the checksum would be computed over no fields"
-        );
-    }
+    let reader = input.reader()?;
+    let mask = args
+        .opts
+        .mate
+        .strict_mask(&segment_labels(&reader))
+        .map_err(|e| anyhow::anyhow!("`--mate/-M {}` on `{path}`: {e}", args.opts.mate))?;
 
     let (stored_qual, stored_flags) = match &reader {
         BinseqReader::Bq(_) => (false, false),
         BinseqReader::Vbq(r) => (r.header().qual, r.header().flags),
         BinseqReader::Cbq(r) => (r.header().has_qualities(), r.header().has_flags()),
+        BinseqReader::CbqStream(r) => (r.header().has_qualities(), r.header().has_flags()),
         _ => unimplemented!("Unrecognized reader type"),
     };
     if fields.headers && !reader_has_headers(&reader) {
@@ -90,22 +93,16 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         );
     }
 
-    let processor = VerifyProcessor::new(fields, args.opts.mate);
+    let processor = VerifyProcessor::new(fields, mask);
 
     let range = input.range(reader.num_records()?)?;
-    reader.process_parallel_range(processor.clone(), args.opts.threads, range)?;
+    crate::commands::utils::process(reader, processor.clone(), args.opts.threads, range)?;
 
     Ok(VerifyReport {
         path: path.to_string(),
         algorithm: "xxh3-64/wrapping-sum",
         fields: field_labels(fields),
-        mate: args
-            .opts
-            .mate
-            .to_possible_value()
-            .unwrap()
-            .get_name()
-            .to_string(),
+        mate: args.opts.mate.to_string(),
         num_records: processor.num_records(),
         checksum: format!("{:016x}", processor.checksum()),
     })

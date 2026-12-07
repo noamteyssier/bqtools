@@ -1,9 +1,13 @@
 use anyhow::{bail, Result};
-use binseq::{BitSize, Policy};
+use binseq::{
+    cbq::{Codec, CodecPolicy, PhraseMethod},
+    BitSize, Policy,
+};
 use clap::{
     builder::{PossibleValuesParser, TypedValueParser},
     Parser, ValueEnum,
 };
+use log::warn;
 use std::{io::Write, path::Path};
 
 use crate::{
@@ -18,19 +22,24 @@ pub struct OutputFile {
     #[clap(short = 'o', long)]
     pub output: Option<String>,
 
-    /// Write paired output to `{PREFIX}_R1.{ext}` and `{PREFIX}_R2.{ext}`
+    /// Write each segment to its own file: `{PREFIX}_R1.{ext}`, `{PREFIX}_R2.{ext}`, ...
     ///
-    /// Only valid for paired input with `--mate both`; a `.gz`/`.zst` suffix is
-    /// added when compressing. Without it, paired records are interleaved.
+    /// Files whose `segments` metadata entry names each segment (e.g.
+    /// `segments=R1,R2,I1`, see `encode --meta`) use those names instead.
+    ///
+    /// Only valid for paired (or more) input with `--mate both`; a `.gz`/`.zst` suffix
+    /// is added when compressing. Without it, segments are interleaved.
     #[clap(short, long, conflicts_with = "output")]
     pub prefix: Option<String>,
 
-    /// Which mate(s) to output for paired BINSEQ files
+    /// Which segment(s) to output: `both`/`all`, or a comma-separated list
     ///
-    /// For grep, `1`/`2` also restrict all patterns to that mate. Ignored for
-    /// single-end files.
+    /// Segments are 1-based indices or names from the file's `segments`
+    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-m 1`, `-m R2`,
+    /// `-m 1,I1`. For grep the selection also restricts every pattern to those
+    /// segments. Ignored for single-end files.
     #[clap(short = 'm', long, default_value = "both")]
-    pub mate: Mate,
+    pub mate: SegmentSelect,
 
     /// Output file format [default: inferred from the output extension, else TSV]
     #[clap(short, long, value_parser = format_parser(&[FileFormat::Fasta, FileFormat::Fastq, FileFormat::Tsv]))]
@@ -91,47 +100,149 @@ impl OutputFile {
         clamp_threads(self.threads)
     }
 
-    pub fn as_paired_writer(
+    /// Opens `{PREFIX}_{label}.{ext}` for each segment label (e.g. `R1`, `R2`, `I1`).
+    pub fn as_split_writers(
         &self,
         format: FileFormat,
-    ) -> Result<(Box<dyn Write + Send>, Box<dyn Write + Send>)> {
-        // Check for prefix
+        labels: &[String],
+    ) -> Result<Vec<Box<dyn Write + Send>>> {
         let prefix = self.prefix.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Output file format prefix is required for paired BINSEQ files")
         })?;
-
-        // Construct the output file names
         let compress = self.compress();
-        let name = |mate: &str| {
-            let base = format!("{prefix}_{mate}.{}", format.extension());
-            match compress.extension() {
-                Some(ext) => format!("{base}.{ext}"),
-                None => base,
-            }
-        };
-
-        // Open (and compress, if necessary) the output files
-        let open = |mate: &str| -> Result<Box<dyn Write + Send>> {
-            compress_passthrough(match_output(Some(name(mate)))?, compress, self.threads())
-        };
-        let r1 = open("R1")?;
-        let r2 = open("R2")?;
-
-        Ok((r1, r2))
+        labels
+            .iter()
+            .map(|label| {
+                let mut name = format!("{prefix}_{label}.{}", format.extension());
+                if let Some(ext) = compress.extension() {
+                    name = format!("{name}.{ext}");
+                }
+                compress_passthrough(match_output(Some(name))?, compress, self.threads())
+            })
+            .collect()
     }
 }
 
-#[derive(ValueEnum, PartialEq, Eq, Clone, Copy, Debug, Default)]
-pub enum Mate {
-    /// Primary (R1) mate only
-    #[clap(name = "1")]
-    One,
-    /// Extended (R2) mate only
-    #[clap(name = "2")]
-    Two,
-    /// Both mates
+/// A segment of a record: a 1-based index, or a name from the file's `segments`
+/// metadata entry (`R1`..`RN` when it has none).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SegRef {
+    /// 0-based
+    Index(usize),
+    Name(String),
+}
+impl std::str::FromStr for SegRef {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        let s = s.trim();
+        match s.parse::<usize>() {
+            Ok(0) => Err("segment indices start at 1".into()),
+            Ok(n) => Ok(Self::Index(n - 1)),
+            Err(_) if s.is_empty() => Err("empty segment name".into()),
+            Err(_) => Ok(Self::Name(s.to_string())),
+        }
+    }
+}
+impl SegRef {
+    /// Parses a comma-separated list, e.g. `1,I1`.
+    pub fn parse_list(s: &str) -> Result<Vec<Self>, String> {
+        s.split(',').map(str::parse).collect()
+    }
+
+    /// The 0-based index of this segment among `labels` (one per segment).
+    pub fn resolve(&self, labels: &[String]) -> Result<usize> {
+        match self {
+            Self::Index(i) if *i < labels.len() => Ok(*i),
+            Self::Index(i) => bail!(
+                "segment {} does not exist: records have {} segment(s)",
+                i + 1,
+                labels.len()
+            ),
+            Self::Name(name) => labels.iter().position(|l| l == name).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown segment `{name}`; segments are {}",
+                    labels.join(", ")
+                )
+            }),
+        }
+    }
+
+    /// Resolves each of `refs`, sorted and without repeats.
+    pub fn resolve_all(refs: &[Self], labels: &[String]) -> Result<Vec<usize>> {
+        let mut idx = refs
+            .iter()
+            .map(|r| r.resolve(labels))
+            .collect::<Result<Vec<_>>>()?;
+        idx.sort_unstable();
+        idx.dedup();
+        Ok(idx)
+    }
+}
+
+/// Which segments of each record a command works on (`--mate`): `both` (or
+/// `all`) for every segment, or a comma-separated list of [`SegRef`]s such as
+/// `1`, `2`, `R1,I1`.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum SegmentSelect {
     #[default]
-    Both,
+    All,
+    Only(Vec<SegRef>),
+}
+impl std::str::FromStr for SegmentSelect {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, String> {
+        match s {
+            "both" | "all" => Ok(Self::All),
+            _ => SegRef::parse_list(s).map(Self::Only),
+        }
+    }
+}
+impl SegmentSelect {
+    pub fn is_all(&self) -> bool {
+        *self == Self::All
+    }
+
+    /// Which of the segments (one label each) are selected. A selection on
+    /// single-segment records is ignored with a warning, so `--mate` does not
+    /// break single-end input.
+    pub fn mask(&self, labels: &[String]) -> Result<Vec<bool>> {
+        if labels.len() < 2 && !self.is_all() {
+            warn!("Ignoring `--mate` as records have a single segment");
+            return Ok(vec![true; labels.len()]);
+        }
+        self.strict_mask(labels)
+    }
+
+    /// Like [`Self::mask`], but selecting a missing segment is always an error.
+    pub fn strict_mask(&self, labels: &[String]) -> Result<Vec<bool>> {
+        let Self::Only(refs) = self else {
+            return Ok(vec![true; labels.len()]);
+        };
+        let mut mask = vec![false; labels.len()];
+        for i in SegRef::resolve_all(refs, labels)? {
+            mask[i] = true;
+        }
+        Ok(mask)
+    }
+}
+impl std::fmt::Display for SegRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Index(i) => write!(f, "{}", i + 1),
+            Self::Name(name) => f.write_str(name),
+        }
+    }
+}
+impl std::fmt::Display for SegmentSelect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::All => f.write_str("both"),
+            Self::Only(refs) => {
+                let refs: Vec<_> = refs.iter().map(ToString::to_string).collect();
+                f.write_str(&refs.join(","))
+            }
+        }
+    }
 }
 
 /// 0 means all CPUs; any other value is capped at the CPU count.
@@ -162,8 +273,31 @@ pub struct OutputBinseq {
     /// Pipe the output to stdout (single-output encodes only)
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
+
+    /// Add a `KEY=VALUE` entry to the file's metadata section (repeatable, CBQ only)
+    ///
+    /// Keys must be unique and keep their order; `bqtools info` lists them.
+    #[clap(long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
+    pub metadata: Vec<(String, String)>,
 }
+
+/// Parses `KEY=VALUE` (the value may contain `=`; the key may not be empty).
+fn parse_meta(s: &str) -> Result<(String, String), String> {
+    match s.split_once('=') {
+        Some((key, value)) if !key.is_empty() => Ok((key.to_string(), value.to_string())),
+        _ => Err(format!("expected KEY=VALUE, got `{s}`")),
+    }
+}
+
 impl OutputBinseq {
+    /// Writer settings: the encoding options plus the metadata entries.
+    pub fn config(&self) -> BinseqConfig {
+        BinseqConfig {
+            metadata: self.metadata.clone(),
+            ..self.options.into()
+        }
+    }
+
     pub fn mode(&self) -> Result<BinseqMode> {
         if let Some(mode) = self.options.mode {
             Ok(mode)
@@ -251,7 +385,8 @@ pub struct OutputBinseqOptions {
 
     /// Skip ZSTD compression of VBQ blocks (default: compressed)
     ///
-    /// Only used by vbq; bq is never compressed and cbq always is.
+    /// Only used by vbq; bq is never compressed and cbq always is (columns that
+    /// would not shrink are stored raw).
     #[clap(short = 'u', long)]
     pub uncompressed: bool,
 
@@ -279,9 +414,23 @@ pub struct OutputBinseqOptions {
     /// Between 1 and 22; higher levels compress better at the cost of speed.
     /// 0 uses zstd's default level.
     ///
-    /// Only used by cbq (vbq always uses level 3).
+    /// Only used by cbq (vbq always uses level 3), for its zstd-coded columns.
     #[clap(short, long, default_value = "3")]
     pub level: i32,
+
+    /// Codec for cbq quality scores
+    ///
+    /// `auto` picks the smallest of zstd and the phrase codec, decided once from the
+    /// start of the input. `trie` is the phrase codec's faster-decoding method.
+    #[clap(long, value_enum, default_value = "auto")]
+    pub quality_codec: QualityCodec,
+
+    /// Codec for cbq headers
+    ///
+    /// `auto` uses zstd, or stores headers raw when zstd barely shrinks them. `nametok`
+    /// tokenizes read names (Illumina-style names shrink ~4x) but decodes slower than zstd.
+    #[clap(long, value_enum, default_value = "auto")]
+    pub header_codec: HeaderCodec,
 
     /// Archive mode
     ///
@@ -322,6 +471,40 @@ impl OutputBinseqOptions {
             BitSize::Four
         } else {
             BitSize::Two
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum QualityCodec {
+    Auto,
+    Zstd,
+    Phrase,
+    Trie,
+}
+impl From<QualityCodec> for CodecPolicy {
+    fn from(value: QualityCodec) -> Self {
+        match value {
+            QualityCodec::Auto => CodecPolicy::Auto,
+            QualityCodec::Zstd => CodecPolicy::Fixed(Codec::Zstd),
+            QualityCodec::Phrase => CodecPolicy::Phrase(PhraseMethod::Phrase),
+            QualityCodec::Trie => CodecPolicy::Phrase(PhraseMethod::Trie),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+pub enum HeaderCodec {
+    Auto,
+    Zstd,
+    Nametok,
+}
+impl From<HeaderCodec> for CodecPolicy {
+    fn from(value: HeaderCodec) -> Self {
+        match value {
+            HeaderCodec::Auto => CodecPolicy::Auto,
+            HeaderCodec::Zstd => CodecPolicy::Fixed(Codec::Zstd),
+            HeaderCodec::Nametok => CodecPolicy::Fixed(Codec::NameTok),
         }
     }
 }
@@ -443,7 +626,7 @@ fn parse_memory_size(input: &str) -> Result<usize, String> {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone)]
 pub struct BinseqConfig {
     pub compress: bool,
     pub quality: bool,
@@ -453,6 +636,10 @@ pub struct BinseqConfig {
     pub headers: bool,
     pub threads: usize,
     pub compression_level: i32,
+    pub quality_codec: CodecPolicy,
+    pub header_codec: CodecPolicy,
+    /// Metadata entries, in order
+    pub metadata: Vec<(String, String)>,
 }
 impl From<OutputBinseqOptions> for BinseqConfig {
     fn from(options: OutputBinseqOptions) -> Self {
@@ -465,6 +652,9 @@ impl From<OutputBinseqOptions> for BinseqConfig {
             headers: options.headers(),
             threads: options.threads(),
             compression_level: options.level,
+            quality_codec: options.quality_codec.into(),
+            header_codec: options.header_codec.into(),
+            metadata: Vec::new(),
         }
     }
 }

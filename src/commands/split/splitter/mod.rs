@@ -77,10 +77,11 @@ impl Splitter {
 
     /// Returns the bin index a record belongs to, or `None` when the record's
     /// matches do not resolve to exactly one unique alias.
-    pub fn split_idx(&mut self, primary: &[u8], secondary: &[u8]) -> Option<usize> {
+    /// The bin of a record given as one sequence per segment.
+    pub fn split_idx(&mut self, seqs: &[&[u8]]) -> Option<usize> {
         let bits = &mut self.bins.all_bits;
         bits.clear();
-        self.engine.hit(primary, secondary, bits, None);
+        self.engine.hit(seqs, bits, None);
         self.bins.resolve()
     }
 
@@ -107,11 +108,7 @@ mod tests {
     }
 
     fn sets(p1: &PatternCollection, p2: &PatternCollection, p: &PatternCollection) -> PatternSets {
-        PatternSets {
-            pat1: p1.clone(),
-            pat2: p2.clone(),
-            pat: p.clone(),
-        }
+        PatternSets::mates(p1.clone(), p2.clone(), p.clone())
     }
 
     fn ac(p1: &PatternCollection, p2: &PatternCollection, p: &PatternCollection) -> Splitter {
@@ -127,16 +124,16 @@ mod tests {
         let mut s = ac(&none, &none, &p);
         assert_eq!(s.aliases(), ["a", "c"]);
         // no hit
-        assert_eq!(s.split_idx(b"TTTTTT", b""), None);
+        assert_eq!(s.split_idx(&[b"TTTTTT", b""]), None);
         // one pattern hit
-        assert_eq!(s.split_idx(b"TAAAAT", b""), Some(0));
+        assert_eq!(s.split_idx(&[b"TAAAAT", b""]), Some(0));
         // two patterns of the same alias still resolve to that alias
-        assert_eq!(s.split_idx(b"AAAACCCC", b""), Some(0));
+        assert_eq!(s.split_idx(&[b"AAAACCCC", b""]), Some(0));
         // hits from either sequence resolve the same way
-        assert_eq!(s.split_idx(b"TTTT", b"GGGG"), Some(1));
+        assert_eq!(s.split_idx(&[b"TTTT", b"GGGG"]), Some(1));
         // two distinct aliases are ambiguous
-        assert_eq!(s.split_idx(b"AAAAGGGG", b""), None);
-        assert_eq!(s.split_idx(b"AAAA", b"GGGG"), None);
+        assert_eq!(s.split_idx(&[b"AAAAGGGG", b""]), None);
+        assert_eq!(s.split_idx(&[b"AAAA", b"GGGG"]), None);
     }
 
     #[test]
@@ -144,13 +141,13 @@ mod tests {
         let none = pc(&[]);
         let p = pc(&[("a", "AAAA")]);
         let mut s = ac(&none, &none, &p);
-        assert_eq!(s.split_idx(b"", b""), None);
-        assert_eq!(s.split_idx(b"", b"AAAA"), Some(0));
-        assert_eq!(s.split_idx(b"AAAA", b""), Some(0));
+        assert_eq!(s.split_idx(&[b"", b""]), None);
+        assert_eq!(s.split_idx(&[b"", b"AAAA"]), Some(0));
+        assert_eq!(s.split_idx(&[b"AAAA", b""]), Some(0));
         let sets = sets(&none, &none, &p);
         let mut re = Splitter::new(Engine::regex(&sets).unwrap(), &sets);
-        assert_eq!(re.split_idx(b"", b""), None);
-        assert_eq!(re.split_idx(b"", b"AAAA"), Some(0));
+        assert_eq!(re.split_idx(&[b"", b""]), None);
+        assert_eq!(re.split_idx(&[b"", b"AAAA"]), Some(0));
     }
 
     #[test]
@@ -162,11 +159,11 @@ mod tests {
         let mut s = ac(&p1, &p2, &p);
         assert_eq!(s.aliases(), ["x", "y", "z"]);
         // primary-only pattern must not match the secondary sequence
-        assert_eq!(s.split_idx(b"", b"AAAA"), None);
-        assert_eq!(s.split_idx(b"AAAA", b""), Some(0));
-        assert_eq!(s.split_idx(b"", b"CCCC"), Some(1));
-        assert_eq!(s.split_idx(b"CCCC", b""), None);
-        assert_eq!(s.split_idx(b"", b"GGGG"), Some(2));
+        assert_eq!(s.split_idx(&[b"", b"AAAA"]), None);
+        assert_eq!(s.split_idx(&[b"AAAA", b""]), Some(0));
+        assert_eq!(s.split_idx(&[b"", b"CCCC"]), Some(1));
+        assert_eq!(s.split_idx(&[b"CCCC", b""]), None);
+        assert_eq!(s.split_idx(&[b"", b"GGGG"]), Some(2));
         let _ = none;
     }
 }

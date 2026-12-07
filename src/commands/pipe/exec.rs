@@ -5,19 +5,25 @@ use log::warn;
 
 use crate::cli::FileFormat;
 
-use super::{utils::name_fifo, PairedChannels, RecordPair};
+use super::{utils::name_fifo, Channel};
+
+/// `{R1}`, `{R2}`, ... : the exec token of segment `i`.
+fn token(i: usize) -> String {
+    format!("{{R{}}}", i + 1)
+}
 
 /// Validate that the exec template contains the substitution tokens required for
 /// the file type, so a missing `{}` / `{R1}` / `{R2}` fails fast rather than
 /// leaving a FIFO open with no reader (which hangs indefinitely).
 ///
-/// For paired files, at least one of `{R1}` or `{R2}` is required. Supplying
-/// only one is valid — only that channel's FIFO will be created and written.
-pub fn validate_template(template: &str, paired: bool) -> Result<()> {
-    if paired {
-        if !template.contains("{R1}") && !template.contains("{R2}") {
+/// For files of N > 1 segments, at least one of `{R1}`..`{RN}` is required.
+/// Supplying a subset is valid: only those segments' FIFOs are created and written.
+pub fn validate_template(template: &str, num_segments: usize) -> Result<()> {
+    if num_segments > 1 {
+        if required_segments(template, num_segments).is_empty() {
             anyhow::bail!(
-                "exec template for a paired file must contain at least one of {{R1}} or {{R2}}"
+                "exec template for a file of {num_segments} segments must contain at least one of {{R1}}..{}",
+                token(num_segments - 1)
             );
         }
     } else if !template.contains("{}") {
@@ -26,16 +32,16 @@ pub fn validate_template(template: &str, paired: bool) -> Result<()> {
     Ok(())
 }
 
-/// Returns which paired channels the template requires.
-pub fn required_channels(template: &str) -> PairedChannels {
-    match (template.contains("{R1}"), template.contains("{R2}")) {
-        (true, true) => PairedChannels::Both,
-        (true, false) => PairedChannels::R1Only,
-        (false, true) => PairedChannels::R2Only,
-        (false, false) => unreachable!(
-            "exec template for a single file must contain at least one of {{R1}} or {{R2}}"
-        ),
-    }
+/// The segments whose `{Ri}` token the template references.
+pub fn required_segments(template: &str, num_segments: usize) -> Vec<usize> {
+    (0..num_segments)
+        .filter(|&i| template.contains(&token(i)))
+        .collect()
+}
+
+/// The template token of `channel`: `{}` for single-end, else `{Ri}`.
+fn channel_token(channel: Channel) -> String {
+    channel.map_or_else(|| "{}".to_string(), token)
 }
 
 /// Spawn consumer subprocesses, returning their handles.
@@ -49,33 +55,33 @@ pub fn spawn_consumers(
     template: &str,
     batch: bool,
     basename: &str,
-    paired: bool,
+    channels: &[Channel],
     num_pipes: usize,
     format: FileFormat,
 ) -> Result<Vec<Child>> {
-    let paths = |pair| -> Vec<String> {
-        (0..num_pipes)
-            .map(|pid| name_fifo(basename, pid, pair, format))
-            .collect()
-    };
+    // FIFO paths of each channel, indexed by pipe
+    let paths: Vec<Vec<String>> = channels
+        .iter()
+        .map(|&ch| {
+            (0..num_pipes)
+                .map(|pid| name_fifo(basename, pid, ch, format))
+                .collect()
+        })
+        .collect();
     let sh = |cmd: &str| -> Result<Child> {
         log::debug!("exec: sh -c {cmd:?}");
         Ok(Command::new("sh").arg("-c").arg(cmd).spawn()?)
     };
     if !batch {
-        let (a, b) = if paired {
-            (paths(RecordPair::R1), paths(RecordPair::R2))
-        } else {
-            (paths(RecordPair::Unpaired), Vec::new())
-        };
         return (0..num_pipes)
             .map(|pid| {
-                let cmd = if paired {
-                    template.replace("{R1}", &a[pid]).replace("{R2}", &b[pid])
-                } else {
-                    template.replace("{}", &a[pid])
-                }
-                .replace("{n}", &pid.to_string());
+                let cmd = channels
+                    .iter()
+                    .zip(&paths)
+                    .fold(template.to_string(), |cmd, (&ch, p)| {
+                        cmd.replace(&channel_token(ch), &p[pid])
+                    })
+                    .replace("{n}", &pid.to_string());
                 sh(&cmd)
             })
             .collect();
@@ -85,22 +91,21 @@ pub fn spawn_consumers(
             "{{n}} is not expanded by --exec-batch; did you mean -x/--exec (one command per pipe)?"
         );
     }
-    let cmd = if paired {
-        let (r1s, r2s) = (paths(RecordPair::R1), paths(RecordPair::R2));
-        // An adjacent `{R1} {R2}` expands as interleaved pairs (r1_0 r2_0 r1_1 r2_1 …)
-        // so positional paired-argument tools receive each pair together; any
-        // remaining `{R1}` / `{R2}` expand to their own space-joined lists.
-        let interleaved: Vec<_> = r1s
-            .iter()
-            .zip(&r2s)
-            .flat_map(|(r1, r2)| [r1.as_str(), r2.as_str()])
-            .collect();
-        template
-            .replace("{R1} {R2}", &interleaved.join(" "))
-            .replace("{R1}", &r1s.join(" "))
-            .replace("{R2}", &r2s.join(" "))
+    // Adjacent tokens of every channel (`{R1} {R2}`) expand as interleaved groups
+    // (r1_0 r2_0 r1_1 r2_1 …) so positional paired-argument tools receive each
+    // record's FIFOs together; any remaining token expands to its own
+    // space-joined list.
+    let adjacent: Vec<_> = channels.iter().map(|&ch| channel_token(ch)).collect();
+    let interleaved: Vec<&str> = (0..num_pipes)
+        .flat_map(|pid| paths.iter().map(move |p| p[pid].as_str()))
+        .collect();
+    let mut cmd = if channels.len() > 1 {
+        template.replace(&adjacent.join(" "), &interleaved.join(" "))
     } else {
-        template.replace("{}", &paths(RecordPair::Unpaired).join(" "))
+        template.to_string()
     };
+    for (tok, p) in adjacent.iter().zip(&paths) {
+        cmd = cmd.replace(tok, &p.join(" "));
+    }
     Ok(vec![sh(&cmd)?])
 }

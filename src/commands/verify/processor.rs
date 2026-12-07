@@ -5,8 +5,6 @@ use std::sync::Arc;
 use binseq::{BinseqRecord, ParallelProcessor};
 use xxhash_rust::xxh3::Xxh3;
 
-use crate::cli::Mate;
-
 /// Which record fields feed into the per-record hash.
 // Each field is an independent inclusion toggle, not a state machine.
 #[allow(clippy::struct_excessive_bools)]
@@ -44,36 +42,21 @@ fn write_field<H: Hasher>(hasher: &mut H, data: &[u8]) {
 /// synthesized string derived from the record's position in that case, and
 /// hashing it would leak record order into the checksum. See
 /// [`super::reader_has_headers`].
-fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mate: Mate) -> u64 {
+fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mask: &[bool]) -> u64 {
     let mut hasher = Xxh3::new();
 
-    let include_extended = record.is_paired() && matches!(mate, Mate::Two | Mate::Both);
-
-    for (ext, included) in [
-        (false, matches!(mate, Mate::One | Mate::Both)),
-        (true, include_extended),
-    ] {
-        if !included {
+    for seg in record.segments() {
+        if !mask[seg.index()] {
             continue;
         }
         if fields.seq {
-            write_field(&mut hasher, if ext { record.xseq() } else { record.sseq() });
+            write_field(&mut hasher, seg.seq());
         }
         if fields.qual && record.has_quality() {
-            write_field(
-                &mut hasher,
-                if ext { record.xqual() } else { record.squal() },
-            );
+            write_field(&mut hasher, seg.qual());
         }
         if fields.headers {
-            write_field(
-                &mut hasher,
-                if ext {
-                    record.xheader()
-                } else {
-                    record.sheader()
-                },
-            );
+            write_field(&mut hasher, seg.header());
         }
     }
     if fields.flags {
@@ -88,7 +71,7 @@ fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mate: Mate) -> u6
 pub struct VerifyProcessor {
     /// Which fields (and mate(s)) feed into each record's hash.
     fields: FieldMask,
-    mate: Mate,
+    mask: Arc<[bool]>,
 
     /// Thread-local partial sum/count, merged into the shared totals on each batch.
     /// (Per-record atomic adds contend badly across threads.)
@@ -105,16 +88,17 @@ impl Clone for VerifyProcessor {
             t_checksum: 0,
             t_count: 0,
             total: self.total.clone(),
+            mask: Arc::clone(&self.mask),
             ..*self
         }
     }
 }
 
 impl VerifyProcessor {
-    pub fn new(fields: FieldMask, mate: Mate) -> Self {
+    pub fn new(fields: FieldMask, mask: Vec<bool>) -> Self {
         Self {
             fields,
-            mate,
+            mask: mask.into(),
             t_checksum: 0,
             t_count: 0,
             total: Arc::default(),
@@ -134,7 +118,7 @@ impl ParallelProcessor for VerifyProcessor {
     fn process_record<R: BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
         self.t_checksum =
             self.t_checksum
-                .wrapping_add(hash_record(&record, self.fields, self.mate));
+                .wrapping_add(hash_record(&record, self.fields, &self.mask));
         self.t_count += 1;
         Ok(())
     }
@@ -152,60 +136,39 @@ impl ParallelProcessor for VerifyProcessor {
 mod tests {
     use std::num::Wrapping;
 
-    use binseq::BitSize;
-
     use super::*;
 
-    /// Minimal `BinseqRecord` impl for exercising `hash_record` directly.
+    /// Minimal single-segment `BinseqRecord` impl for exercising `hash_record` directly.
     struct MockRecord {
-        sseq: Vec<u8>,
-        slen: u64,
-        squal: Vec<u8>,
-        sheader: Vec<u8>,
+        seq: Vec<u8>,
+        header: Vec<u8>,
         flag: Option<u64>,
     }
     impl BinseqRecord for MockRecord {
-        fn bitsize(&self) -> BitSize {
-            BitSize::Two
-        }
         fn index(&self) -> u64 {
             0
         }
         fn flag(&self) -> Option<u64> {
             self.flag
         }
-        fn sheader(&self) -> &[u8] {
-            &self.sheader
+        fn num_segments(&self) -> usize {
+            1
         }
-        fn xheader(&self) -> &[u8] {
-            b""
+        fn seg_seq(&self, _: usize) -> &[u8] {
+            &self.seq
         }
-        fn slen(&self) -> u64 {
-            self.slen
-        }
-        fn xlen(&self) -> u64 {
-            0
-        }
-        fn sbuf(&self) -> &[u64] {
+        fn seg_qual(&self, _: usize) -> &[u8] {
             &[]
         }
-        fn xbuf(&self) -> &[u64] {
-            &[]
-        }
-        fn squal(&self) -> &[u8] {
-            &self.squal
-        }
-        fn sseq(&self) -> &[u8] {
-            &self.sseq
+        fn seg_header(&self, _: usize) -> &[u8] {
+            &self.header
         }
     }
 
     fn record(seq: &[u8], header: &[u8], flag: Option<u64>) -> MockRecord {
         MockRecord {
-            sseq: seq.to_vec(),
-            slen: seq.len() as u64,
-            squal: Vec::new(),
-            sheader: header.to_vec(),
+            seq: seq.to_vec(),
+            header: header.to_vec(),
             flag,
         }
     }
@@ -254,8 +217,8 @@ mod tests {
         let r1 = record(b"ACGT", b"read1", Some(3));
         let r2 = record(b"ACGT", b"read1", Some(3));
         assert_eq!(
-            hash_record(&r1, ALL_FIELDS, Mate::Both),
-            hash_record(&r2, ALL_FIELDS, Mate::Both)
+            hash_record(&r1, ALL_FIELDS, &[true]),
+            hash_record(&r2, ALL_FIELDS, &[true])
         );
     }
 
@@ -264,8 +227,8 @@ mod tests {
         let r1 = record(b"ACGT", b"read1", Some(3));
         let r2 = record(b"TTTT", b"read1", Some(3));
         assert_ne!(
-            hash_record(&r1, ALL_FIELDS, Mate::Both),
-            hash_record(&r2, ALL_FIELDS, Mate::Both)
+            hash_record(&r1, ALL_FIELDS, &[true]),
+            hash_record(&r2, ALL_FIELDS, &[true])
         );
     }
 
@@ -283,8 +246,8 @@ mod tests {
             flags: false,
         };
         assert_ne!(
-            hash_record(&a, fields, Mate::Both),
-            hash_record(&b, fields, Mate::Both)
+            hash_record(&a, fields, &[true]),
+            hash_record(&b, fields, &[true])
         );
     }
 
@@ -307,13 +270,13 @@ mod tests {
             ..fields
         };
         assert_eq!(
-            hash_record(&with_none, fields, Mate::Both),
-            hash_record(&with_none, no_flags, Mate::Both),
+            hash_record(&with_none, fields, &[true]),
+            hash_record(&with_none, no_flags, &[true]),
             "a record with no flag should hash the same whether or not flags are included"
         );
         assert_ne!(
-            hash_record(&with_none, fields, Mate::Both),
-            hash_record(&with_zero, fields, Mate::Both),
+            hash_record(&with_none, fields, &[true]),
+            hash_record(&with_zero, fields, &[true]),
             "a record that does carry a flag must still change the hash"
         );
     }
@@ -328,12 +291,12 @@ mod tests {
 
         let forward: Wrapping<u64> = records
             .iter()
-            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, Mate::Both)))
+            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, &[true])))
             .sum();
         let reversed: Wrapping<u64> = records
             .iter()
             .rev()
-            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, Mate::Both)))
+            .map(|r| Wrapping(hash_record(r, ALL_FIELDS, &[true])))
             .sum();
 
         assert_eq!(forward, reversed);

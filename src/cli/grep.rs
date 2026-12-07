@@ -8,7 +8,10 @@ use clap::Parser;
 use log::trace;
 use paraseq::{fasta, ReaderBuilder, Record};
 
-use crate::commands::grep::{Pattern, PatternCollection, PatternSets, SimpleRange};
+use crate::{
+    cli::SegRef,
+    commands::grep::{Pattern, PatternSets, SimpleRange, Target},
+};
 
 use super::{InputBinseq, OutputFile};
 
@@ -44,17 +47,15 @@ impl GrepCommand {
 #[clap(next_help_heading = "SEARCH OPTIONS")]
 #[allow(clippy::struct_excessive_bools)]
 pub struct GrepArgs {
-    /// Pattern to search for in the primary sequence (repeatable)
-    #[clap(short = 'r', long)]
-    pub reg1: Vec<String>,
-
-    /// Pattern to search for in the extended sequence (repeatable)
+    /// Pattern to search for in the given segment(s) only, as `SEG:PATTERN` (repeatable)
     ///
-    /// Paired input only; rejected for single-end files.
-    #[clap(short = 'R', long)]
-    pub reg2: Vec<String>,
+    /// `SEG` is a 1-based index or a name from the file's `segments` metadata
+    /// (`R1`, `R2`, ... when it has none), or a comma-separated list of them
+    /// to search several segments: `-s 1:ACGT`, `-s I1:ACGTACGT`, `-s 1,3:TTTT`.
+    #[clap(short = 's', long = "seg", value_name = "SEG:PATTERN", value_parser = parse_targeted)]
+    pub seg: Vec<(Vec<SegRef>, String)>,
 
-    /// Pattern(s) to search for in either sequence
+    /// Pattern(s) to search for in any segment (either mate, or an index read)
     ///
     /// Multiple patterns are combined with AND logic unless `--or-logic` is set.
     #[clap(value_name = "PATTERN")]
@@ -66,8 +67,8 @@ pub struct GrepArgs {
 
     /// Match patterns against the sequence header instead of the sequence
     ///
-    /// `-r`/`--sfile` patterns match the primary header, `-R`/`--xfile` patterns
-    /// match the extended header, and positional/`--file` patterns match either.
+    /// `--seg`/`--seg-file` patterns match the headers of their segments, and
+    /// positional/`--file` patterns match any segment's header.
     /// Conflicts with `--rc` (reverse complement is undefined for header text)
     /// and `--range` (which addresses sequence coordinates). Colorized output is
     /// disabled in header mode.
@@ -88,8 +89,7 @@ pub struct GrepArgs {
 
     /// Only match patterns that are within this range.
     ///
-    /// 0-based and end-exclusive, applied to both primary and extended
-    /// sequences. Bounds past the end of a sequence are clamped to its length.
+    /// 0-based and end-exclusive, applied to every segment. Bounds past the end of a sequence are clamped to its length.
     ///
     /// Examples: --range=0..100, --range=..30, --range=60..
     #[clap(long, conflicts_with = "header")]
@@ -128,7 +128,7 @@ pub struct GrepArgs {
 
     /// Use OR logic for multiple patterns (default: AND)
     ///
-    /// Pattern files (`--file`/`--sfile`/`--xfile`) always use OR logic.
+    /// Pattern files (`--file`/`--seg-file`) always use OR logic.
     #[clap(long, conflicts_with = "pattern_count")]
     or_logic: bool,
 
@@ -148,11 +148,7 @@ pub struct GrepArgs {
 
 impl GrepArgs {
     pub fn validate(&self) -> Result<()> {
-        if self.reg1.is_empty()
-            && self.reg2.is_empty()
-            && self.reg.is_empty()
-            && self.file_args.empty()
-        {
+        if self.seg.is_empty() && self.reg.is_empty() && self.file_args.empty() {
             anyhow::bail!("At least one pattern must be specified");
         }
         Ok(())
@@ -165,34 +161,33 @@ impl GrepArgs {
             false
         }
     }
+
+    /// Every pattern, with the segments it is searched in. `labels` names the
+    /// file's segments, for `SEG`s given by name.
+    pub fn pattern_sets(&self, labels: &[String]) -> Result<PatternSets> {
+        let mut sets = PatternSets::default();
+        for (refs, pattern) in &self.seg {
+            let target = Target::Segments(SegRef::resolve_all(refs, labels)?);
+            sets.add(target, [Pattern::new(pattern)]);
+        }
+        let mut file_sets = self.file_args.load_all_patterns(labels)?;
+        sets.add(Target::Any, self.reg.iter().map(Pattern::new));
+        for set in file_sets.0.drain(..) {
+            sets.add(set.target, set.patterns);
+        }
+        Ok(sets)
+    }
 }
 
-impl GrepArgs {
-    fn chain_patterns(
-        &self,
-        cli_patterns: &[String],
-        filetype: PatternFileType,
-    ) -> Result<PatternCollection> {
-        let cli_iter = cli_patterns.iter().map(|s| Pattern {
-            name: None,
-            sequence: s.as_bytes().to_vec(),
-        });
-        if self.file_args.empty_file(filetype) {
-            Ok(PatternCollection(cli_iter.collect()))
-        } else {
-            let file_patterns = self.file_args.patterns(filetype)?;
-            Ok(PatternCollection(cli_iter.chain(file_patterns).collect()))
-        }
+/// Parses `SEG:VALUE`, where `SEG` is a comma-separated list of segments.
+fn parse_targeted(s: &str) -> Result<(Vec<SegRef>, String), String> {
+    let (segments, value) = s
+        .split_once(':')
+        .ok_or_else(|| format!("expected SEG:VALUE (e.g. `1:ACGT` or `I1:ACGT`), got `{s}`"))?;
+    if value.is_empty() {
+        return Err(format!("empty value in `{s}`"));
     }
-    pub fn patterns_m1(&self) -> Result<PatternCollection> {
-        self.chain_patterns(&self.reg1, PatternFileType::SFile)
-    }
-    pub fn patterns_m2(&self) -> Result<PatternCollection> {
-        self.chain_patterns(&self.reg2, PatternFileType::XFile)
-    }
-    pub fn patterns(&self) -> Result<PatternCollection> {
-        self.chain_patterns(&self.reg, PatternFileType::File)
-    }
+    Ok((SegRef::parse_list(segments)?, value.to_string()))
 }
 
 #[cfg(feature = "fuzzy")]
@@ -276,7 +271,7 @@ mod max_n_frac_tests {
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "PATTERN FILE OPTIONS")]
 pub struct PatternFileArgs {
-    /// File of patterns to search for in either primary or extended sequence
+    /// File of patterns to search for in any segment
     ///
     /// Accepts a plain text file (one pattern per line), a FASTA file
     /// (sequences are used as patterns), or TSV (alias / pattern).
@@ -285,48 +280,17 @@ pub struct PatternFileArgs {
     #[clap(long)]
     pub file: Option<String>,
 
-    /// File of patterns to search for in primary sequence
+    /// File of patterns to search for in the given segment(s) only, as `SEG:PATH` (repeatable)
     ///
-    /// Accepts a plain text file (one pattern per line), a FASTA file
-    /// (sequences are used as patterns), or TSV (alias / pattern).
-    /// FASTA files and TSVs are auto-detected.
-    /// Patterns may be regex or literal (fuzzy doesn't support regex).
-    #[clap(long)]
-    pub sfile: Option<String>,
-
-    /// File of patterns to search for in extended sequence
-    ///
-    /// Paired input only; rejected for single-end grep.
-    ///
-    /// Accepts a plain text file (one pattern per line), a FASTA file
-    /// (sequences are used as patterns), or TSV (alias / pattern).
-    /// FASTA files and TSVs are auto-detected.
-    /// Patterns may be regex or literal (fuzzy doesn't support regex).
-    #[clap(long)]
-    pub xfile: Option<String>,
+    /// `SEG` is a 1-based index, a segment name, or a comma-separated list of
+    /// them, as in `--seg`. Accepts the same formats as `--file`.
+    #[clap(long = "seg-file", value_name = "SEG:PATH", value_parser = parse_targeted)]
+    pub seg_file: Vec<(Vec<SegRef>, String)>,
 }
 
 impl PatternFileArgs {
     pub(crate) fn empty(&self) -> bool {
-        self.file.is_none() && self.sfile.is_none() && self.xfile.is_none()
-    }
-
-    fn empty_file(&self, filetype: PatternFileType) -> bool {
-        match filetype {
-            PatternFileType::File => self.file.is_none(),
-            PatternFileType::SFile => self.sfile.is_none(),
-            PatternFileType::XFile => self.xfile.is_none(),
-        }
-    }
-
-    fn file_path(&self, filetype: PatternFileType) -> Result<&str> {
-        let file = match filetype {
-            PatternFileType::File => &self.file,
-            PatternFileType::SFile => &self.sfile,
-            PatternFileType::XFile => &self.xfile,
-        };
-        file.as_deref()
-            .ok_or_else(|| anyhow::anyhow!("Specified file type {filetype:?} not provided at CLI"))
+        self.file.is_none() && self.seg_file.is_empty()
     }
 
     /// Returns true if the file starts with '>' (FASTA format).
@@ -408,43 +372,19 @@ impl PatternFileArgs {
         }
     }
 
-    pub fn patterns(&self, filetype: PatternFileType) -> Result<Vec<Pattern>> {
-        let path = self.file_path(filetype)?;
-        Self::load_patterns(path)
+    /// The patterns of every file: `--seg-file` ones searched in their segments
+    /// (resolved against `labels`), `--file` ones in any segment.
+    pub fn load_all_patterns(&self, labels: &[String]) -> Result<PatternSets> {
+        let mut sets = PatternSets::default();
+        for (refs, path) in &self.seg_file {
+            let target = Target::Segments(SegRef::resolve_all(refs, labels)?);
+            sets.add(target, Self::load_patterns(path)?);
+        }
+        if let Some(path) = &self.file {
+            sets.add(Target::Any, Self::load_patterns(path)?);
+        }
+        Ok(sets)
     }
-
-    pub fn load_all_patterns(&self) -> Result<PatternSets> {
-        let pat1 = if let Some(ref path) = self.sfile {
-            Self::load_patterns(path)?
-        } else {
-            Vec::default()
-        };
-        let pat2 = if let Some(ref path) = self.xfile {
-            Self::load_patterns(path)?
-        } else {
-            Vec::default()
-        };
-        let pat = if let Some(ref path) = self.file {
-            Self::load_patterns(path)?
-        } else {
-            Vec::default()
-        };
-        Ok(PatternSets {
-            pat1: PatternCollection(pat1),
-            pat2: PatternCollection(pat2),
-            pat: PatternCollection(pat),
-        })
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum PatternFileType {
-    /// patterns for either primary or extended sequence
-    File,
-    /// primary sequence patterns
-    SFile,
-    /// extended sequence patterns
-    XFile,
 }
 
 #[derive(Clone, Debug, clap::ValueEnum)]

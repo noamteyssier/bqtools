@@ -104,7 +104,9 @@ pub fn write_fastx(
 
 pub fn count_binseq(path: &Path) -> Result<usize> {
     let reader = BinseqReader::new(path.to_str().unwrap())?;
-    Ok(reader.num_records()?)
+    Ok(reader
+        .num_records()?
+        .expect("a file knows its record count"))
 }
 
 /// Counts records in an uncompressed FASTA or FASTQ file, detected by extension.

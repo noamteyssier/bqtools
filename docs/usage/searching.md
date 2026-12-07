@@ -23,11 +23,14 @@ bqtools grep reads.cbq ACGTACGT "AG(TTTT|CCCC)A" --or-logic
 bqtools grep reads.cbq ACGTACGT -v -o nomatch.fastq.gz
 ```
 
-## Target a mate or region
+## Target a segment or region
 
 ```bash
-# -r searches R1, -R searches R2
-bqtools grep sample.cbq -r ACGTACGT -R TTGGCCAA
+# --seg/-s SEG:PATTERN searches one segment: ACGTACGT in R1, TTGGCCAA in R2
+bqtools grep sample.cbq -s 1:ACGTACGT -s 2:TTGGCCAA
+
+# segments by name (from `encode --meta segments=...`) or as a list
+bqtools grep sample.cbq -s I1:ACGTACGT -s 1,3:TTGGCCAA
 
 # only bases 0..12 of each read (0-based, end-exclusive)
 bqtools grep sample.cbq ACGTACGT --range ..12
@@ -35,6 +38,8 @@ bqtools grep sample.cbq ACGTACGT --range ..12
 # match and output R1 only
 bqtools grep sample.cbq ACGTACGT -m 1 -o hits_R1.fq
 ```
+
+`SEG` is a 1-based index, a name from the file's `segments` metadata (`R1`, `R2`, ... when it has none), or a comma-separated list of them. Positional patterns match any segment. [`--mate`](../commands/grep.md#grep--mate) takes the same names and lists (`-m 1`, `-m R1,I1`): it restricts every pattern to those segments and writes only them.
 
 !!! tip
     Anchoring a barcode with [`--range`](../commands/grep.md#grep--range) is faster and avoids hits deeper in the read.
@@ -57,9 +62,9 @@ bqtools grep reads.cbq "sample_alpha" --header -x
 # either mate
 bqtools grep reads.cbq --file patterns.txt
 
-# R1 only / R2 only
-bqtools grep sample.cbq --sfile barcodes.fa
-bqtools grep sample.cbq --xfile guides.tsv
+# R1 only / R2 only (SEG:PATH)
+bqtools grep sample.cbq --seg-file 1:barcodes.fa
+bqtools grep sample.cbq --seg-file 2:guides.tsv
 ```
 
 !!! note
@@ -107,13 +112,13 @@ bqtools grep reads.cbq --file patterns.fa -P -z
 
 ```bash
 # one file per alias under ./split_outs
-bqtools split sample.cbq --sfile patterns.tsv
+bqtools split sample.cbq --seg-file 1:patterns.tsv
 
 # custom directory, keep only files with 100+ records
-bqtools split sample.cbq --sfile patterns.tsv --basepath by_sample --min-records 100
+bqtools split sample.cbq --seg-file 1:patterns.tsv --basepath by_sample --min-records 100
 
 # fuzzy, and don't write unmatched records
-bqtools split sample.cbq --sfile patterns.tsv -z -k 1 --skip-unmatched
+bqtools split sample.cbq --seg-file 1:patterns.tsv -z -k 1 --skip-unmatched
 ```
 
 !!! note

@@ -2,18 +2,24 @@ use std::{
     fs::File,
     io::{self, BufWriter, Write},
     path::Path,
+    sync::{Arc, Mutex},
 };
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind};
 #[cfg(feature = "fuzzy")]
 use anyhow::bail;
 use anyhow::Result;
-use binseq::{BinseqReader, BinseqWriterBuilder};
+use binseq::{
+    cbq, write::Format, BinseqReader, BinseqRecord, BinseqWriter, BinseqWriterBuilder,
+    SequencingRecord, SequencingSegment, MAX_INLINE_SEGMENTS,
+};
 use gzp::{
     deflate::Gzip,
     par::compress::{ParCompress, ParCompressBuilder},
 };
-use log::trace;
+use log::{trace, warn};
+
+use crate::cli::BinseqMode;
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
@@ -40,14 +46,206 @@ pub fn match_output<P: AsRef<Path>>(path: Option<P>) -> Result<Box<dyn Write + S
     Ok(Box::new(BufWriter::new(inner)))
 }
 
-/// Builds a writer that mirrors the input file's own header/configuration.
-pub fn builder_from_reader(reader: &BinseqReader) -> BinseqWriterBuilder {
-    match reader {
-        BinseqReader::Bq(r) => BinseqWriterBuilder::from_bq_header(r.header()),
-        BinseqReader::Vbq(r) => BinseqWriterBuilder::from_vbq_header(r.header()),
-        BinseqReader::Cbq(r) => BinseqWriterBuilder::from_cbq_header(r.header()),
-        _ => unimplemented!("Unrecognized reader type"),
+/// Warns (once per run) that writing `mode` is deprecated if it is BQ or VBQ; call
+/// wherever a BINSEQ writer is built.
+pub fn warn_deprecated_write(mode: BinseqMode) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    if mode != BinseqMode::Cbq {
+        ONCE.call_once(|| {
+            warn!("Writing {} is deprecated and will be removed in a future release; write CBQ instead (reading it stays supported)", mode.extension().trim_start_matches('.').to_uppercase());
+        });
     }
+}
+
+/// Builds a writer with the record layout of the input at `path` (read by `reader`).
+///
+/// CBQ outputs keep the input's attributes and block size but use the default codec
+/// settings rather than the input's, settled once from the start of the input.
+pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWriterBuilder> {
+    Ok(match reader {
+        // BQ and VBQ writing is deprecated in binseq 0.12 but BQ/VBQ-in, -out stays supported
+        #[allow(deprecated)]
+        BinseqReader::Bq(r) => {
+            warn_deprecated_write(BinseqMode::Bq);
+            BinseqWriterBuilder::from_bq_header(r.header())
+        }
+        #[allow(deprecated)]
+        BinseqReader::Vbq(r) => {
+            warn_deprecated_write(BinseqMode::Vbq);
+            BinseqWriterBuilder::from_vbq_header(r.header())
+        }
+        BinseqReader::Cbq(r) => {
+            settle_codecs(cbq_builder(&r.header()), |w| sample_binseq(path, w))?
+        }
+        // ponytail: codecs are settled from a second read of the input; buffer the
+        // stream's first records if writing BINSEQ from stdin is needed
+        BinseqReader::CbqStream(_) => {
+            anyhow::bail!("writing BINSEQ output needs a file input, not a stream")
+        }
+        _ => unimplemented!("Unrecognized reader type"),
+    })
+}
+
+/// Runs `proc` over `range` of `reader`; `0..usize::MAX` reads a whole stream.
+pub fn process<P: binseq::ParallelProcessor>(
+    reader: BinseqReader,
+    proc: P,
+    threads: usize,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    use binseq::ParallelReader;
+    if range.end == usize::MAX {
+        reader.process_parallel(proc, threads)?;
+    } else {
+        reader.process_parallel_range(proc, threads, range)?;
+    }
+    Ok(())
+}
+
+/// A CBQ builder for the record layout of `header`, with default codec settings.
+pub fn cbq_builder(header: &cbq::FileHeader) -> BinseqWriterBuilder {
+    BinseqWriterBuilder::new(Format::Cbq)
+        .segments(header.num_segments() as u8)
+        .quality(header.has_qualities())
+        .headers(header.has_headers())
+        .flags(header.has_flags())
+        .block_size(header.block_size as usize)
+}
+
+/// Records read ahead to decide CBQ codecs.
+pub const CODEC_SAMPLE_SIZE: usize = 4096;
+
+/// Decides the CBQ codec policies once, from the records `fill` pushes with
+/// `push_sample`, and fixes them on the CBQ `builder`.
+///
+/// Every writer built from the result (the global writer, its per-thread buffers, each
+/// split output) then codes alike; left on `Auto`, each would trial its own first block.
+pub fn settle_codecs(
+    builder: BinseqWriterBuilder,
+    fill: impl FnOnce(&mut cbq::ColumnarBlockWriter<io::Sink>) -> Result<()>,
+) -> Result<BinseqWriterBuilder> {
+    let BinseqWriter::Cbq(mut w) = builder.clone().headless(true).build(io::sink())? else {
+        return Ok(builder);
+    };
+    fill(&mut w)?;
+    w.settle_codec_policies()?;
+    let quality = cbq::Attribute::Quality;
+    Ok(builder.codec_policy(quality, w.codec_policy(quality)))
+}
+
+/// Pushes the first [`CODEC_SAMPLE_SIZE`] records of the BINSEQ file at `path` as a codec sample.
+fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Result<()> {
+    if !w.header().has_qualities() {
+        return Ok(()); // only the quality codec is trialled
+    }
+    let reader = BinseqReader::new(path)?;
+    let n = reader
+        .num_records()?
+        .map_or(CODEC_SAMPLE_SIZE, |n| n.min(CODEC_SAMPLE_SIZE));
+    let sample = OwnedRecords::default();
+    reader.process_parallel_range(sample.clone(), 1, 0..n)?;
+    for (flag, segs) in sample.0.lock().unwrap().iter() {
+        let seg = |i: usize| {
+            let [seq, qual, header] = &segs[i];
+            SequencingSegment::new(seq).qual(qual).header(header)
+        };
+        if !with_segments(segs.len(), seg, *flag, |rec| w.push_sample(rec))? {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// An owned record: its flag and each segment's `[seq, qual, header]`.
+type OwnedRecord = (Option<u64>, Vec<[Vec<u8>; 3]>);
+
+/// Owned copies of records.
+#[derive(Clone, Default)]
+struct OwnedRecords(Arc<Mutex<Vec<OwnedRecord>>>);
+impl binseq::ParallelProcessor for OwnedRecords {
+    fn process_record<R: BinseqRecord>(&mut self, r: R) -> binseq::Result<()> {
+        let segs = r
+            .segments()
+            .map(|s| [s.seq(), s.qual(), s.header()].map(<[u8]>::to_vec))
+            .collect();
+        self.0.lock().unwrap().push((r.flag(), segs));
+        Ok(())
+    }
+}
+
+/// Calls `f` with the slices `get(0..n)` (e.g. one sequence per segment), held inline
+/// when they fit.
+pub fn with_slices<'a, T>(
+    n: usize,
+    get: impl Fn(usize) -> &'a [u8],
+    f: impl FnOnce(&[&'a [u8]]) -> T,
+) -> T {
+    if n <= MAX_INLINE_SEGMENTS {
+        let slices: [&[u8]; MAX_INLINE_SEGMENTS] =
+            std::array::from_fn(|i| if i < n { get(i) } else { &[] });
+        f(&slices[..n])
+    } else {
+        let slices: Vec<_> = (0..n).map(get).collect();
+        f(&slices)
+    }
+}
+
+/// Metadata key naming a file's segments, comma-separated in order (e.g. `R1,R2,I1`).
+pub const SEGMENTS_KEY: &str = "segments";
+
+/// Names of the segments of `reader`'s records, for output file names: the
+/// [`SEGMENTS_KEY`] metadata entry when it is valid, else `R1`..`RN`.
+pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
+    let n = reader.num_segments();
+    let entry = reader.metadata().and_then(|m| m.get(SEGMENTS_KEY));
+    entry
+        .and_then(|value| {
+            let names = parse_segment_names(value, n);
+            if names.is_none() {
+                warn!("Ignoring `{SEGMENTS_KEY}={value}` metadata: expected {n} unique comma-separated names usable in file names");
+            }
+            names
+        })
+        .unwrap_or_else(|| (1..=n).map(|i| format!("R{i}")).collect())
+}
+
+/// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
+/// file-name part (no path separators, not `.`/`..`).
+fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
+    let names: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
+    let usable =
+        |s: &String| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);
+    let unique = names.iter().collect::<std::collections::HashSet<_>>().len() == names.len();
+    (names.len() == n && unique && names.iter().all(usable)).then_some(names)
+}
+
+/// Calls `f` with a record of the `n` segments `seg(0..n)`, held inline when they fit.
+pub fn with_segments<'a, T>(
+    n: usize,
+    seg: impl Fn(usize) -> SequencingSegment<'a>,
+    flag: Option<u64>,
+    f: impl FnOnce(SequencingRecord<'_>) -> T,
+) -> T {
+    if n <= MAX_INLINE_SEGMENTS {
+        let mut rec = (0..n).fold(SequencingRecord::new(), |r, i| r.segment(seg(i)));
+        rec.flag = flag;
+        f(rec)
+    } else {
+        let segs: Vec<_> = (0..n).map(seg).collect();
+        f(SequencingRecord::from_segments(&segs, flag))
+    }
+}
+
+/// Calls `f` with a [`SequencingRecord`] copy of `r`: every segment, its flag, and its
+/// qualities when it has them.
+pub fn copy_record<R: BinseqRecord, T>(r: &R, f: impl FnOnce(SequencingRecord<'_>) -> T) -> T {
+    let qual = r.has_quality();
+    let seg = |i| {
+        SequencingSegment::new(r.seg_seq(i))
+            .opt_qual(qual.then(|| r.seg_qual(i)))
+            .header(r.seg_header(i))
+    };
+    with_segments(r.num_segments(), seg, r.flag(), f)
 }
 
 #[derive(Clone, Copy, Default, Debug, clap::ValueEnum)]
@@ -124,4 +322,21 @@ pub fn build_fuzzy_searcher(
     let searcher = Searcher::new_fwd().with_max_n_frac(frac);
     let encoded = (!patterns.is_empty()).then(|| searcher.encode_patterns(patterns));
     Ok((searcher, encoded))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_segment_names;
+
+    #[test]
+    fn segment_names_need_one_unique_file_name_per_segment() {
+        let names = |v, n| parse_segment_names(v, n);
+        assert_eq!(names("R1, R2,I1", 3).unwrap(), ["R1", "R2", "I1"]);
+        assert!(names("R1,R2", 3).is_none(), "too few");
+        assert!(names("R1,R2,I1,I2", 3).is_none(), "too many");
+        assert!(names("R1,R1", 2).is_none(), "repeated");
+        assert!(names("R1,", 2).is_none(), "empty");
+        assert!(names("R1,../x", 2).is_none(), "path");
+        assert!(names("R1,..", 2).is_none(), "parent dir");
+    }
 }

@@ -1,7 +1,6 @@
 mod splitter;
 
-use anyhow::{bail, Result};
-use binseq::BinseqReader;
+use anyhow::Result;
 
 use splitter::{SplitProcessor, Splitter};
 
@@ -9,16 +8,13 @@ use crate::{
     cli::SplitCommand,
     commands::{
         grep::{Engine, PatternSets},
-        utils::builder_from_reader,
+        utils::{builder_from_reader, segment_labels},
     },
 };
 
-/// Loads the primary-only, secondary-only and either-sequence pattern sets.
-fn load_patterns(args: &SplitCommand, paired: bool) -> Result<PatternSets> {
-    let mut patterns = args.patterns.load_all_patterns()?;
-    if !paired && !patterns.pat2.is_empty() {
-        bail!("-R/--xfile patterns require paired input");
-    }
+/// Loads every pattern with its target segments; `labels` names the file's segments.
+fn load_patterns(args: &SplitCommand, labels: &[String]) -> Result<PatternSets> {
+    let mut patterns = args.patterns.load_all_patterns(labels)?;
     if args.split.rc {
         patterns.reverse_complement()?;
     }
@@ -30,8 +26,8 @@ fn load_patterns(args: &SplitCommand, paired: bool) -> Result<PatternSets> {
 /// Fuzzy matching (`-z/--fuzzy`) takes priority when enabled. Otherwise,
 /// fixed-string pattern sets use the Aho-Corasick backend (auto-detected, or
 /// forced with `-x/--fixed`); anything else falls back to the regex backend.
-fn build_splitter(args: &SplitCommand, paired: bool) -> Result<Splitter> {
-    let patterns = load_patterns(args, paired)?;
+fn build_splitter(args: &SplitCommand, labels: &[String]) -> Result<Splitter> {
+    let patterns = load_patterns(args, labels)?;
 
     #[cfg(feature = "fuzzy")]
     if args.fuzzy_args.fuzzy {
@@ -63,10 +59,10 @@ fn build_splitter(args: &SplitCommand, paired: bool) -> Result<Splitter> {
 }
 
 pub fn run(args: &SplitCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
-    let splitter = build_splitter(args, reader.is_paired())?;
-    let builder = builder_from_reader(&reader);
+    let splitter = build_splitter(args, &segment_labels(&reader))?;
+    let builder = builder_from_reader(&reader, args.input.path())?;
     std::fs::create_dir_all(&args.split.basepath)?;
     let mut proc = SplitProcessor::new(splitter, &builder, args)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;

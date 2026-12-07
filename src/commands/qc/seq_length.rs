@@ -5,7 +5,7 @@ use binseq::BinseqRecord;
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::report::{add_assign, stats, table, write_tsv, Hist, Pair};
+use super::report::{add_assign, stats, table, write_tsv, Hist, PerSegment};
 
 #[derive(Serialize)]
 struct SeqLenRecord {
@@ -101,11 +101,10 @@ impl Hist for SeqLenHistogram {
 }
 
 #[derive(Clone, Default)]
-pub struct SequenceLengthDistribution(Pair<SeqLenHistogram>);
+pub struct SequenceLengthDistribution(PerSegment<SeqLenHistogram>);
 impl SequenceLengthDistribution {
     pub fn push<R: BinseqRecord>(&mut self, record: &R) {
-        self.0.t[0].push(record.slen() as usize);
-        self.0.t[1].push(record.xlen() as usize);
+        self.0.push(record, |h, seg| h.push(seg.len()));
     }
 
     pub fn sync_final(&mut self) {

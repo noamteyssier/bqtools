@@ -10,36 +10,23 @@ use log::info;
 
 use crate::cli::{FileFormat, PipeCommand};
 use processor::PipeProcessor;
-use utils::{create_fifos, pairs, FifoGuard};
+use utils::{create_fifos, FifoGuard};
 
-/// Simple enum to represent the type of record pair to process.
-#[derive(Clone, Copy, Debug)]
-pub enum RecordPair {
-    R1,
-    R2,
-    Unpaired,
-}
-
-/// Which channels to create FIFOs and writer threads for in paired mode.
-///
-/// Derived from the exec template: a template with only `{R1}` suppresses R2
-/// entirely so no unread FIFO is left open. Only meaningful for paired files;
-/// unpaired files always write a single unlabelled FIFO.
-#[derive(Clone, Copy, Debug)]
-pub enum PairedChannels {
-    Both,
-    R1Only,
-    R2Only,
-}
+/// What a FIFO carries: segment `i` of each record (`_R{i+1}` FIFOs), or `None`
+/// for the single segment of single-end files (unlabelled FIFOs).
+pub type Channel = Option<usize>;
 
 pub fn run(args: &PipeCommand) -> Result<()> {
     let opts = &args.pipe;
     let format = opts.format;
+    if args.input.is_stdin() {
+        anyhow::bail!("`pipe` reads its input once per FIFO and needs a file, not a stream");
+    }
     let reader = BinseqReader::new(args.input.path())?;
     let span = args.input.range(reader.num_records()?)?;
-    let paired = reader.is_paired();
-    let num_pipes = if paired {
-        (args.num_pipes() / 2).max(1)
+    let num_segments = reader.num_segments();
+    let num_pipes = if num_segments > 1 {
+        (args.num_pipes() / num_segments).max(1)
     } else {
         args.num_pipes()
     };
@@ -48,23 +35,29 @@ pub fn run(args: &PipeCommand) -> Result<()> {
     // rather than leaving an open FIFO with no reader (which would hang).
     let tmpl = opts.exec.as_deref().or(opts.exec_batch.as_deref());
     if let Some(t) = tmpl {
-        exec::validate_template(t, paired)?;
+        exec::validate_template(t, num_segments)?;
     }
 
-    // Determine which channels to create FIFOs and writer threads for. In exec
-    // mode the template drives this — a template with only {R1} skips the R2
-    // FIFO and writer entirely. Without exec, both channels are always created.
-    // Only meaningful for paired files; unpaired always uses a single unlabelled FIFO.
-    let channels = if paired {
-        tmpl.map_or(PairedChannels::Both, exec::required_channels)
+    // Determine which segments get FIFOs and writer threads. In exec mode the
+    // template drives this: a template with only {R1} skips the other FIFOs and
+    // writers entirely. Without exec, every segment gets one. Single-end files
+    // always use a single unlabelled FIFO.
+    let channels: Vec<Channel> = if num_segments > 1 {
+        tmpl.map_or_else(
+            || (0..num_segments).collect(),
+            |t| exec::required_segments(t, num_segments),
+        )
+        .into_iter()
+        .map(Some)
+        .collect()
     } else {
-        PairedChannels::Both
+        vec![None]
     };
 
     let basename = opts.basepath.as_str();
     // Wrap the FIFOs in a guard immediately so they are unlinked on any early
     // return or panic below, not just on the happy path.
-    let fifo_guard = FifoGuard(create_fifos(basename, paired, num_pipes, format, channels)?);
+    let fifo_guard = FifoGuard(create_fifos(basename, &channels, num_pipes, format)?);
     info!(
         "{} FIFOs created. Waiting for readers to connect...",
         fifo_guard.0.len()
@@ -75,9 +68,14 @@ pub fn run(args: &PipeCommand) -> Result<()> {
     // Spawn consumer processes before writer threads: opening a FIFO for writing
     // blocks until a reader connects, so readers must be in-flight first.
     let mut consumers = match tmpl {
-        Some(t) => {
-            exec::spawn_consumers(t, opts.exec.is_none(), basename, paired, num_pipes, format)?
-        }
+        Some(t) => exec::spawn_consumers(
+            t,
+            opts.exec.is_none(),
+            basename,
+            &channels,
+            num_pipes,
+            format,
+        )?,
         None => Vec::new(),
     };
 
@@ -92,13 +90,13 @@ pub fn run(args: &PipeCommand) -> Result<()> {
             rstart + records_per_pipe
         };
 
-        for &pair in pairs(paired, channels) {
+        for &channel in &channels {
             handles.push(spawn_pipe_thread(
                 basename.to_string(),
                 args.input.path().to_string(),
                 pid,
                 format,
-                pair,
+                channel,
                 rstart..rend,
             ));
         }
@@ -127,12 +125,12 @@ fn spawn_pipe_thread(
     input_path: String,
     pid: usize,
     format: FileFormat,
-    record_pair: RecordPair,
+    channel: Channel,
     range: std::ops::Range<usize>,
 ) -> thread::JoinHandle<Result<()>> {
     thread::spawn(move || -> Result<()> {
         let handle_reader = BinseqReader::new(&input_path)?;
-        let proc = PipeProcessor::new(&basename, pid, format, record_pair)?;
+        let proc = PipeProcessor::new(&basename, pid, format, channel)?;
         handle_reader.process_parallel_range(proc, 1, range)?;
         Ok(())
     })
@@ -171,6 +169,22 @@ mod tests {
             cbq.path().to_str().unwrap(),
         ])?;
         crate::commands::encode::run(&cmd)?;
+        Ok(cbq)
+    }
+
+    fn triple_cbq(dir: &tempfile::TempDir) -> Result<std::path::PathBuf> {
+        let inputs: Vec<_> = (0..3)
+            .map(|_| write_fastx().call())
+            .collect::<Result<_>>()?;
+        let cbq = dir.path().join("triple.cbq");
+        let mut args = vec!["encode".to_string()];
+        args.extend(
+            inputs
+                .iter()
+                .map(|f| f.path().to_str().unwrap().to_string()),
+        );
+        args.extend(["--segments", "3", "-o", cbq.to_str().unwrap()].map(String::from));
+        crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from(args)?)?;
         Ok(cbq)
     }
 
@@ -509,6 +523,61 @@ mod tests {
         assert!(
             leftover.is_empty(),
             "FIFOs were leaked on error: {leftover:?}"
+        );
+        Ok(())
+    }
+
+    /// Three segments: `-p 6` gives 2 groups of `{R1}`/`{R2}`/`{R3}` FIFOs, and a
+    /// template referencing only `{R3}` writes just that segment.
+    #[test]
+    fn test_pipe_exec_three_segments() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let cbq = triple_cbq(&dir)?;
+        let basepath = basepath(&dir);
+        let out = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let (r1, r3, batch) = (out("r1.fq"), out("r3.fq"), out("batch.fq"));
+
+        let run = |flag: &str, template: String| -> Result<()> {
+            super::run(&crate::cli::PipeCommand::try_parse_from([
+                "pipe",
+                cbq.to_str().unwrap(),
+                "-b",
+                &basepath,
+                "-p",
+                "6",
+                flag,
+                &template,
+            ])?)
+        };
+        // per-pipe commands append, so both groups land in one file
+        run(
+            "-x",
+            format!("cat {{R1}} >> {r1} && cat {{R2}} > /dev/null && cat {{R3}} >> {r3}"),
+        )?;
+        assert_eq!(
+            count_fastx_records(std::path::Path::new(&r1))?,
+            DEFAULT_NUM_RECORDS
+        );
+        assert_eq!(
+            count_fastx_records(std::path::Path::new(&r3))?,
+            DEFAULT_NUM_RECORDS
+        );
+
+        run("-X", format!("cat {{R1}} {{R2}} {{R3}} > {batch}"))?;
+        assert_eq!(
+            count_fastx_records(std::path::Path::new(&batch))?,
+            3 * DEFAULT_NUM_RECORDS
+        );
+
+        let r3_only = out("r3_only.fq");
+        run("-x", format!("cat {{R3}} >> {r3_only}"))?;
+        assert_eq!(
+            count_fastx_records(std::path::Path::new(&r3_only))?,
+            DEFAULT_NUM_RECORDS
+        );
+        assert!(
+            run("-x", "cat {} > /dev/null".into()).is_err(),
+            "needs an {{Ri}} token"
         );
         Ok(())
     }

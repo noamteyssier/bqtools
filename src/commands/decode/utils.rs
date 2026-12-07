@@ -2,7 +2,7 @@ use std::io::Write;
 
 use anyhow::Result;
 
-use crate::cli::{FileFormat, Mate};
+use crate::cli::FileFormat;
 use crate::types::BoxedWriter;
 
 /// Placeholder quality (`?`, Phred 30) of length `len`, growing `buf` as needed.
@@ -17,42 +17,35 @@ pub enum SplitWriter {
     Interleaved {
         inner: BoxedWriter,
     },
-    Split {
-        left: BoxedWriter,
-        right: BoxedWriter,
-    },
+    /// One output per segment
+    Split(Vec<BoxedWriter>),
 }
 impl SplitWriter {
-    pub fn is_split(&self) -> bool {
+    /// Number of per-segment outputs (0 when interleaved).
+    pub fn num_parts(&self) -> usize {
         match self {
-            Self::Interleaved { .. } => false,
-            Self::Split { .. } => true,
+            Self::Interleaved { .. } => 0,
+            Self::Split(parts) => parts.len(),
         }
     }
 
-    /// Write one batch: `left`/`right` when split, `mixed` when interleaved.
+    /// Write one batch: each part to its output when split, `mixed` when interleaved.
     pub fn write_batch(&mut self, batch: &Batch) -> std::io::Result<()> {
         match self {
-            Self::Interleaved { inner } => inner.write_all(&batch.mixed),
-            Self::Split { left: l, right: r } => {
-                l.write_all(&batch.left)?;
-                r.write_all(&batch.right)
+            Self::Interleaved { inner } => inner.write_all(&batch.mixed)?,
+            Self::Split(parts) => {
+                for (w, buf) in parts.iter_mut().zip(&batch.parts) {
+                    w.write_all(buf)?;
+                }
             }
-        }?;
+        }
         self.flush()
     }
 
-    pub fn flush(&mut self) -> Result<(), std::io::Error> {
+    pub fn flush(&mut self) -> std::io::Result<()> {
         match self {
-            SplitWriter::Interleaved { inner } => {
-                inner.flush()?;
-                Ok(())
-            }
-            SplitWriter::Split { left, right } => {
-                left.flush()?;
-                right.flush()?;
-                Ok(())
-            }
+            Self::Interleaved { inner } => inner.flush(),
+            Self::Split(parts) => parts.iter_mut().try_for_each(Write::flush),
         }
     }
 }
@@ -136,66 +129,39 @@ pub fn write_record<W: Write>(
     writer.write_all(b"\n")
 }
 
-/// Where the hits of each mate are, to color them.
-pub type PairHits<'a> = Option<[&'a mut Vec<Interval>; 2]>;
-
 /// A thread-local buffer of records waiting to be written by a [`SplitWriter`].
 #[derive(Clone, Default)]
 pub struct Batch {
     /// Interleaved records, or singlets
     mixed: Vec<u8>,
-    /// R1 / R2 when writing to a pair of files
-    left: Vec<u8>,
-    right: Vec<u8>,
-    split: bool,
+    /// One buffer per segment when writing to split files
+    parts: Vec<Vec<u8>>,
 }
 impl Batch {
     pub fn new(writer: &SplitWriter) -> Self {
         Self {
-            split: writer.is_split(),
-            ..Self::default()
+            mixed: Vec::new(),
+            parts: vec![Vec::new(); writer.num_parts()],
         }
     }
 
     pub fn clear(&mut self) {
         self.mixed.clear();
-        self.left.clear();
-        self.right.clear();
+        self.parts.iter_mut().for_each(Vec::clear);
     }
 
-    /// Appends the mate(s) selected by `mate`, coloring `hits` if given.
-    pub fn push_pair(
+    /// Appends segment `i` to its own output when split, else to the interleaved one.
+    pub fn push(
         &mut self,
-        mate: Mate,
-        r1: SeqRead,
-        r2: SeqRead,
-        hits: PairHits,
+        i: usize,
+        read: SeqRead,
+        hits: Option<&mut Vec<Interval>>,
         format: FileFormat,
-    ) -> Result<()> {
-        let [h1, h2] = match hits {
-            Some([a, b]) => [Some(a), Some(b)],
-            None => [None, None],
+    ) -> std::io::Result<()> {
+        let buf = match self.parts.get_mut(i) {
+            Some(buf) => buf,
+            None => &mut self.mixed,
         };
-        match mate {
-            Mate::Both => {
-                let first = if self.split {
-                    &mut self.left
-                } else {
-                    &mut self.mixed
-                };
-                write_record(first, r1, h1, format)?;
-                if !r2.seq.is_empty() {
-                    let second = if self.split {
-                        &mut self.right
-                    } else {
-                        &mut self.mixed
-                    };
-                    write_record(second, r2, h2, format)?;
-                }
-            }
-            Mate::One => write_record(&mut self.mixed, r1, h1, format)?,
-            Mate::Two => write_record(&mut self.mixed, r2, h2, format)?,
-        }
-        Ok(())
+        write_record(buf, read, hits, format)
     }
 }

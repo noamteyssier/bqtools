@@ -15,6 +15,28 @@ bqtools encode sample_R1.fastq.gz sample_R2.fastq.gz -o sample.cbq
 bqtools encode sample_R1.fastq.gz sample_R2.fastq.gz
 ```
 
+## More than two reads per record
+
+[`--segments`](../commands/encode.md#encode--segments) stores up to 8 reads per record in cbq, e.g. R1, R2 and the index reads. Files are read in order, one segment each; `-o` is required.
+
+```bash
+bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 -o sample.cbq
+
+# interleaved: every 3 consecutive records form one
+bqtools encode interleaved.fq -I --segments 3 -o sample.cbq
+```
+
+Every command handles any number of segments.
+
+## Metadata
+
+[`--meta`](../commands/encode.md#encode--metadata) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them. The `segments` key names the segments, comma-separated in order: `decode --prefix` and `grep --prefix` use those names for their files.
+
+```bash
+bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 \
+    --meta sample=S1 --meta segments=R1,R2,I1 -o sample.cbq
+```
+
 The variant comes from [`-m`](../commands/encode.md#encode--mode), else the `-o` extension, else `cbq`.
 
 ```bash
@@ -72,6 +94,20 @@ bqtools encode genome.fa -o genome.vbq -A
 
 !!! tip
     Genomes have few, long records. A small [`-b`](../commands/encode.md#encode--batch-size) (e.g. `-b 2`) spreads them across threads.
+
+## CBQ codecs
+
+Each cbq column is compressed with its own codec. By default sequences and headers use zstd at [`-l`](../commands/encode.md#encode--level), or are stored raw when zstd saves less than 8% (typical for short-read sequence, which then decodes faster), and quality scores use whichever of zstd and the phrase codec is smaller on the start of the input. That choice is made once, so every block uses the same codec.
+
+```bash
+# tokenize read names: Illumina-style headers shrink ~4x, decode a little slower
+bqtools encode reads.fastq -o reads.cbq --header-codec nametok
+
+# force a quality codec: auto (default), zstd, phrase, or trie (faster decode)
+bqtools encode reads.fastq -o reads.cbq --quality-codec trie
+```
+
+Commands that write cbq from cbq (`cat`, `sample`, `split`, `revcomp`) use these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
 
 ## Many files
 

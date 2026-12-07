@@ -8,38 +8,22 @@ use std::{
 use anyhow::Result;
 use log::{trace, warn};
 
-use super::{PairedChannels, RecordPair};
+use super::Channel;
 use crate::cli::FileFormat;
 
-/// The record pairs that get a FIFO and writer thread.
-pub fn pairs(paired: bool, channels: PairedChannels) -> &'static [RecordPair] {
-    match (paired, channels) {
-        (false, _) => &[RecordPair::Unpaired],
-        (true, PairedChannels::Both) => &[RecordPair::R1, RecordPair::R2],
-        (true, PairedChannels::R1Only) => &[RecordPair::R1],
-        (true, PairedChannels::R2Only) => &[RecordPair::R2],
-    }
-}
-
-/// Creates many FIFOs (named-pipes) at the given basepath.
-///
-/// For paired files, `channels` controls which channels are created. For
-/// unpaired files, `channels` is ignored and a single unlabelled FIFO per
-/// thread is created.
+/// Creates one FIFO per channel for each of `num_threads` pipes at the given basepath.
 ///
 /// Note: this does not open the FIFOs for writing.
 pub fn create_fifos(
     basepath: &str,
-    paired: bool,
+    channels: &[Channel],
     num_threads: usize,
     format: FileFormat,
-    channels: PairedChannels,
 ) -> Result<Vec<String>> {
-    let pairs = pairs(paired, channels);
     (0..num_threads)
-        .flat_map(|idx| pairs.iter().map(move |&pair| (idx, pair)))
-        .map(|(idx, pair)| {
-            let path = name_fifo(basepath, idx, pair, format);
+        .flat_map(|idx| channels.iter().map(move |&ch| (idx, ch)))
+        .map(|(idx, ch)| {
+            let path = name_fifo(basepath, idx, ch, format);
             trace!("Creating FIFO at path: {path}");
             mkfifo(Path::new(&path))?;
             Ok(path)
@@ -91,13 +75,13 @@ impl Drop for FifoGuard {
     }
 }
 
-pub fn name_fifo(basepath: &str, pid: usize, pair: RecordPair, format: FileFormat) -> String {
-    let suffix = match pair {
-        RecordPair::R1 => "_R1",
-        RecordPair::R2 => "_R2",
-        RecordPair::Unpaired => "",
-    };
-    format!("{basepath}_{pid}{suffix}.{}", format.extension())
+/// `{basepath}_{pid}.{ext}` for single-end, `{basepath}_{pid}_R{i+1}.{ext}` for segment `i`.
+pub fn name_fifo(basepath: &str, pid: usize, channel: Channel, format: FileFormat) -> String {
+    let ext = format.extension();
+    match channel {
+        Some(i) => format!("{basepath}_{pid}_R{}.{ext}", i + 1),
+        None => format!("{basepath}_{pid}.{ext}"),
+    }
 }
 
 #[cfg(test)]
@@ -123,7 +107,7 @@ mod tests {
     fn existing_fifo_is_reused() {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().join("base").to_string_lossy().into_owned();
-        let args = |b: &str| create_fifos(b, false, 2, FileFormat::Fastq, PairedChannels::Both);
+        let args = |b: &str| create_fifos(b, &[None], 2, FileFormat::Fastq);
         let first = args(&base).unwrap();
         assert_eq!(args(&base).unwrap(), first);
     }

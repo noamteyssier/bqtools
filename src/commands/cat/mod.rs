@@ -8,7 +8,10 @@ use binseq::{bq, cbq, vbq, BinseqReader, BinseqWriter, BinseqWriterBuilder, Para
 
 use crate::{
     cli::{BinseqMode, CatCommand},
-    commands::encode::processor::Encoder,
+    commands::{
+        encode::processor::Encoder,
+        utils::{builder_from_reader, warn_deprecated_write},
+    },
 };
 
 /// Returns the header of the first file, bailing if any other file differs.
@@ -48,6 +51,7 @@ fn determine_mode(paths: &[String]) -> Result<BinseqMode> {
 fn run_bq(args: CatCommand) -> Result<()> {
     let header = same_header(&args.input.input, |p| Ok(bq::MmapReader::new(p)?.header()))?;
     let mut out_handle = args.output.as_writer(BinseqMode::Bq)?;
+    warn_deprecated_write(BinseqMode::Bq);
 
     header.write_bytes(&mut out_handle)?;
     for path in args.input.input {
@@ -77,13 +81,26 @@ pub fn run(args: CatCommand) -> Result<()> {
         BinseqMode::Vbq => {
             let out = args.output.as_writer(BinseqMode::Vbq)?;
             let header = same_header(paths, |p| Ok(vbq::MmapReader::new(p)?.header()))?;
+            // VBQ writing is deprecated in binseq 0.12 but VBQ cat stays supported
+            warn_deprecated_write(BinseqMode::Vbq);
+            #[allow(deprecated)]
             let writer = BinseqWriterBuilder::from_vbq_header(header).build(out)?;
             run_cat(args, writer)
         }
         BinseqMode::Cbq => {
             let out = args.output.as_writer(BinseqMode::Cbq)?;
-            let header = same_header(paths, |p| Ok(cbq::MmapReader::new(p)?.header()))?;
-            let writer = BinseqWriterBuilder::from_cbq_header(header).build(out)?;
+            // records are re-encoded, so only the layout must agree (not version, writer, levels)
+            same_header(paths, |p| {
+                let h = cbq::MmapReader::new(p)?.header();
+                Ok((
+                    h.num_segments(),
+                    h.has_qualities(),
+                    h.has_headers(),
+                    h.has_flags(),
+                ))
+            })?;
+            let reader = BinseqReader::new(&paths[0])?;
+            let writer = builder_from_reader(&reader, &paths[0])?.build(out)?;
             run_cat(args, writer)
         }
     }

@@ -49,7 +49,7 @@ mod matcher_unit_tests {
             offset: usize,
             make: impl Fn(&PatternSets) -> Result<Engine>,
         ) -> Result<Self> {
-            let only = |pat1, pat2, pat| make(&PatternSets { pat1, pat2, pat });
+            let only = |pat1, pat2, pat| make(&PatternSets::mates(pat1, pat2, pat));
             let empty = || PatternCollection::default();
             Ok(Self {
                 primary: only(pat1, empty(), empty())?,
@@ -71,9 +71,9 @@ mod matcher_unit_tests {
         ) -> bool {
             let mut bits = self.primary.bitset();
             let mut spans = Spans::default();
-            self.primary.hit(sequence, b"", &mut bits, Some(&mut spans));
+            self.primary.hit(&[sequence], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            matches.extend(spans.primary);
+            matches.extend(spans.take(0));
             satisfied(&bits, and_logic)
         }
 
@@ -89,9 +89,9 @@ mod matcher_unit_tests {
             let mut bits = self.secondary.bitset();
             let mut spans = Spans::default();
             self.secondary
-                .hit(b"", sequence, &mut bits, Some(&mut spans));
+                .hit(&[b"", sequence], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            matches.extend(spans.secondary);
+            matches.extend(spans.take(1));
             satisfied(&bits, and_logic)
         }
 
@@ -106,10 +106,10 @@ mod matcher_unit_tests {
             let mut bits = self.either.bitset();
             let mut spans = Spans::default();
             self.either
-                .hit(primary, secondary, &mut bits, Some(&mut spans));
+                .hit(&[primary, secondary], &mut bits, Some(&mut spans));
             spans.shift(self.offset);
-            smatches.extend(spans.primary);
-            xmatches.extend(spans.secondary);
+            smatches.extend(spans.take(0));
+            xmatches.extend(spans.take(1));
             satisfied(&bits, and_logic)
         }
     }

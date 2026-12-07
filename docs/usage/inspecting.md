@@ -15,6 +15,15 @@ bqtools info *.cbq --num
 bqtools info reads.cbq --show-index
 ```
 
+For cbq, the summary ends with a composition table: for each attribute (sequences, headers, qualities, ...) the codec(s) it was stored with, its stored and decoded size, the compression ratio, and its share of the file. Overhead is the file header, block headers and index. `--json` carries the same numbers under `columns`.
+
+```bash
+# per-block codecs, sizes and ratios (cbq only)
+bqtools info reads.cbq --show-headers
+```
+
+Version 1 cbq files did not record the decoded size of headers, so their ratio shows `n/a`, and their header-length column is reported as `other`.
+
 For scripts, use `--num` or `--json`. The default table prints counts with `_` separators.
 
 ```bash
@@ -52,7 +61,7 @@ bqtools verify sample.cbq -M 1
 
 ## qc
 
-FastQC-style modules. Writes `summary.md` plus one TSV per module and mate (`base_quality_R1.tsv`, `gc_content_R2.tsv`, ...) to `-o`. Single-end input only gets `_R1` files; `overrepresented_sequences_*.tsv` is only written if a sequence passes the threshold.
+FastQC-style modules. Writes `summary.md` plus one TSV per module and segment (`base_quality_R1.tsv`, `gc_content_R2.tsv`, `gc_content_R3.tsv` for an index read, ...) to `-o`. Single-end input only gets `_R1` files; `overrepresented_sequences_*.tsv` is only written if a sequence passes the threshold.
 
 ```bash
 # all modules into ./qc

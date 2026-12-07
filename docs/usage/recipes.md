@@ -26,16 +26,16 @@ bqtools info ./run/*.cbq --num | awk '{s += $1} END {print s}'
 ```bash
 bqtools sample sample.cbq -F 0.01 -S 42 -o sub.fq
 bqtools encode sub.fq -o sub.cbq
-bqtools grep sub.cbq --sfile patterns.tsv -P
+bqtools grep sub.cbq --seg-file 1:patterns.tsv -P
 ```
 
 !!! tip
-    For a quick estimate, [`--span`](../commands/grep.md#grep--span) is cheaper than sampling: `bqtools grep sample.cbq --sfile patterns.tsv -P --span ..100000`. It takes the first records, which may not be representative.
+    For a quick estimate, [`--span`](../commands/grep.md#grep--span) is cheaper than sampling: `bqtools grep sample.cbq --seg-file 1:patterns.tsv -P --span ..100000`. It takes the first records, which may not be representative.
 
 ## Demultiplex and tally
 
 ```bash
-bqtools split sample.cbq --sfile patterns.tsv --basepath demux
+bqtools split sample.cbq --seg-file 1:patterns.tsv --basepath demux
 bqtools info demux/*.cbq --num | sort -k1,1nr
 ```
 

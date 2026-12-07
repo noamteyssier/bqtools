@@ -10,9 +10,16 @@ use std::{
 };
 
 use anyhow::{bail, Result};
-use binseq::{BinseqWriter, BinseqWriterBuilder, ParallelProcessor, SequencingRecordBuilder};
+use binseq::{BinseqRecord, BinseqWriter, BinseqWriterBuilder, ParallelProcessor};
 
-use crate::{cli::SplitCommand, commands::split::splitter::Splitter, types::BoxedWriter};
+use crate::{
+    cli::SplitCommand,
+    commands::{
+        split::splitter::Splitter,
+        utils::{copy_record, with_slices},
+    },
+    types::BoxedWriter,
+};
 
 #[derive(Clone)]
 pub struct SplitProcessor {
@@ -139,25 +146,15 @@ impl SplitProcessor {
     }
 }
 impl ParallelProcessor for SplitProcessor {
-    fn process_record<R: binseq::prelude::BinseqRecord>(
-        &mut self,
-        record: R,
-    ) -> binseq::Result<()> {
-        let paired = record.is_paired();
-        let has_qual = record.has_quality();
-        let (sseq, xseq) = (record.sseq(), record.xseq());
-        let rec = SequencingRecordBuilder::default()
-            .s_seq(sseq)
-            .opt_s_qual(has_qual.then(|| record.squal()))
-            .s_header(record.sheader())
-            .opt_x_seq(paired.then_some(xseq))
-            .opt_x_qual((paired && has_qual).then(|| record.xqual()))
-            .opt_x_header(paired.then(|| record.xheader()))
-            .build()?;
-
-        // matched bin, else the undetermined bin (if active)
-        if let Some(idx) = self.matcher.split_idx(sseq, xseq).or(self.undetermined_idx) {
-            self.t_writer[idx].push(rec)?;
+    fn process_record<R: BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
+        let matcher = &mut self.matcher;
+        let idx = with_slices(
+            record.num_segments(),
+            |i| record.seg_seq(i),
+            |seqs| matcher.split_idx(seqs),
+        );
+        if let Some(idx) = idx.or(self.undetermined_idx) {
+            copy_record(&record, |rec| self.t_writer[idx].push(rec))?;
             self.t_counts[idx] += 1;
         }
         Ok(())

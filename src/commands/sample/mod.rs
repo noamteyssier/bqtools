@@ -1,6 +1,6 @@
 use crate::cli::{BinseqMode, OutputBinseqInherited, SampleCommand};
 use anyhow::Result;
-use binseq::{BinseqReader, BinseqRecord};
+use binseq::BinseqRecord;
 use std::io::Write;
 
 use super::{
@@ -40,6 +40,7 @@ impl<W: Write + Send> binseq::ParallelProcessor for Sampler<W> {
 fn make_sample(args: &SampleCommand, range: std::ops::Range<usize>) -> Option<Sample> {
     let (seed, num, fraction) = (args.sample.seed, args.sample.num, args.sample.fraction);
     match (num, fraction) {
+        // a stream's record count is unknown (`0..usize::MAX`); `run` rejects `--num` on one
         (Some(n), _) => Some(Sample::exact(n, range, seed)),
         (None, Some(fraction)) => Some(Sample::Fraction { fraction, seed }),
         (None, None) => None,
@@ -47,13 +48,14 @@ fn make_sample(args: &SampleCommand, range: std::ops::Range<usize>) -> Option<Sa
 }
 
 fn run_binseq(args: &SampleCommand) -> Result<()> {
-    let reader = BinseqReader::new(args.input.path())?;
+    let reader = args.input.reader()?;
     let out = OutputBinseqInherited {
         output: args.output.output.clone(),
         pipe: false,
         threads: args.output.threads,
     };
-    let writer = builder_from_reader(&reader).build(out.as_writer(args.input.mode()?)?)?;
+    let writer = builder_from_reader(&reader, args.input.path())?
+        .build(out.as_writer(args.input.mode()?)?)?;
     let range = args.input.range(reader.num_records()?)?;
     let mut proc = Sampler {
         inner: Encoder::new(writer)?,
@@ -65,6 +67,9 @@ fn run_binseq(args: &SampleCommand) -> Result<()> {
 }
 
 pub fn run(args: &SampleCommand) -> Result<()> {
+    if args.input.is_stdin() && args.sample.num.is_some() {
+        anyhow::bail!("`--num` needs the record count, unknown for a stream; use `--fraction`");
+    }
     if args
         .output
         .output
