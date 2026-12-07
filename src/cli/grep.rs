@@ -17,8 +17,9 @@ use super::{InputBinseq, OutputFile};
 
 /// Search a BINSEQ file for regex, fixed-string, or fuzzy patterns.
 ///
-/// Matching records are written as FASTQ, FASTA, or TSV (TSV on stdout by
-/// default), or only counted with `-C`, `-F`, or `-P`.
+/// Matching records are written as FASTQ, FASTA, or TSV (FASTQ on stdout by
+/// default, FASTA for files without qualities), or only counted with `-C`,
+/// `-F`, or `-P`.
 #[derive(Parser, Debug)]
 pub struct GrepCommand {
     #[clap(flatten)]

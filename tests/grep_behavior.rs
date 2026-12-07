@@ -63,6 +63,12 @@ impl Fixture {
             .arg("grep")
             .arg(input)
             .args(args)
+            // records are compared as TSV unless a test picks a format
+            .args(
+                ["-f", "t"]
+                    .iter()
+                    .filter(|_| !args.iter().any(|a| a == "-f")),
+            )
             .output()
             .unwrap();
         (out.status.success(), String::from_utf8(out.stdout).unwrap())
@@ -533,6 +539,7 @@ fn three_segments() {
                     .arg("grep")
                     .arg(&triple)
                     .args(expand(args, b))
+                    .args(["-f", "t"])
                     .output()
                     .unwrap();
                 assert!(out.status.success(), "backend {b}: grep {args:?} failed");

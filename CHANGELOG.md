@@ -22,6 +22,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 
 - **Breaking:** `grep -r/--reg1`, `-R/--reg2`, and `grep`/`split --sfile`/`--xfile` are removed: use `-e 1:PATTERN`, `-e 2:PATTERN`, `--seg-file 1:PATH`, `--seg-file 2:PATH`
 - **Breaking:** `--mate` (`-m` in `decode`/`grep`/`sample`, `-M` in `revcomp`/`verify`) is now `-s/--seg`, and its `both` value is `all`. `verify --json` reports it as `seg`
+- **Breaking:** `decode`, `grep` and `sample` write FASTQ to stdout by default (FASTA for files without qualities) instead of TSV; use `-f t` for TSV
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - **Breaking:** `cat`, `revcomp`, `sample` and `split` write cbq (with default codec settings) whatever the input mode, unless `-o` ends in `.bq`/`.vbq`, which needs input of that mode. `split` always writes cbq. `cat` accepts inputs of mixed modes that have the same segment count, and keeps qualities, headers and flags only if every input stores them

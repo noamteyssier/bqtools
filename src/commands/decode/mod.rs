@@ -8,7 +8,7 @@ pub use utils::{fill_qual, write_record, Batch, SeqRead, SplitWriter};
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
 
-use crate::commands::utils::segment_labels;
+use crate::commands::utils::{record_fields, segment_labels};
 use log::info;
 
 /// A writer for the records of `reader`: one file per segment with `--prefix`, named
@@ -43,7 +43,7 @@ pub fn run_with(
 ) -> Result<Decoder> {
     let reader = input.reader()?;
     let range = input.range(reader.num_records()?)?;
-    let format = output.format()?;
+    let format = output.format(record_fields(&reader)[0])?;
     let writer = build_writer(output, format, &reader)?;
     let mask = output.seg.mask(&segment_labels(&reader))?;
     let proc = Decoder::new(writer, format, mask, sample(range.clone()));

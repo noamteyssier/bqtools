@@ -41,7 +41,7 @@ pub struct OutputFile {
     #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
     pub seg: SegmentSelect,
 
-    /// Output file format [default: inferred from the output extension, else TSV]
+    /// Output file format [default: inferred from the output extension, else FASTQ, or FASTA when the input has no qualities]
     #[clap(short, long, value_parser = format_parser(&[FileFormat::Fasta, FileFormat::Fastq, FileFormat::Tsv]))]
     pub format: Option<FileFormat>,
 
@@ -75,15 +75,18 @@ impl OutputFile {
         })
     }
 
-    pub fn format(&self) -> Result<FileFormat> {
+    /// `-f`, else inferred from `-o`, else FASTQ (FASTA if the input has no qualities).
+    pub fn format(&self, has_quality: bool) -> Result<FileFormat> {
         let format = if let Some(format) = self.format {
             format
         } else if let Some(path) = self.output.as_ref() {
             FileFormat::from_path(path).ok_or_else(|| {
                 anyhow::anyhow!("Could not infer file format from `{path}`; pass -f a|q|t")
             })?
+        } else if has_quality {
+            FileFormat::Fastq
         } else {
-            FileFormat::Tsv
+            FileFormat::Fasta
         };
 
         // `-f` can't select BAM, but an output path ending in `.bam` can
@@ -728,6 +731,21 @@ mod tests {
         assert_eq!(mode(&["output", "--pipe"]), BinseqMode::Cbq);
         assert_eq!(mode(&["output", "-o", "x.out"]), BinseqMode::Cbq);
         assert_eq!(mode(&["output", "-o", "x.vbq"]), BinseqMode::Vbq);
+    }
+
+    #[test]
+    fn test_format_defaults_to_fastq_or_fasta() {
+        use crate::cli::FileFormat;
+        let format = |argv: &[&str], qual| {
+            OutputFile::try_parse_from(argv)
+                .unwrap()
+                .format(qual)
+                .unwrap()
+        };
+        assert_eq!(format(&["output"], true), FileFormat::Fastq);
+        assert_eq!(format(&["output"], false), FileFormat::Fasta);
+        assert_eq!(format(&["output", "-f", "t"], true), FileFormat::Tsv);
+        assert_eq!(format(&["output", "-o", "x.fa"], true), FileFormat::Fasta);
     }
 
     #[test]

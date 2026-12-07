@@ -7,8 +7,8 @@ use super::{InputBinseq, OutputFile};
 /// An `-o` ending in `.cbq` writes a cbq file from any input; `.bq`/`.vbq`
 /// (deprecated) need input of that mode.
 ///
-/// Output defaults to TSV on stdout; use `-o reads.fastq[.gz]` or `-f q` for
-/// FASTQ. Record order in the output is not preserved.
+/// Output defaults to FASTQ on stdout (FASTA for files without qualities); use
+/// `-f t` for TSV. Record order in the output is not preserved.
 #[derive(Parser)]
 pub struct SampleCommand {
     #[clap(flatten)]

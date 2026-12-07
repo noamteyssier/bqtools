@@ -13,7 +13,10 @@ pub use range::SimpleRange;
 use super::decode::build_writer;
 use crate::{
     cli::{FileFormat, GrepCommand},
-    commands::{decode::SplitWriter, utils::segment_labels},
+    commands::{
+        decode::SplitWriter,
+        utils::{record_fields, segment_labels},
+    },
 };
 
 use anyhow::Result;
@@ -133,7 +136,7 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, &patterns, range);
     }
-    let format = args.output.format()?;
+    let format = args.output.format(record_fields(&reader)[0])?;
     let writer = build_writer(&args.output, format, &reader)?;
     run_grep(args, reader, writer, format, &patterns, mask, range)
 }
