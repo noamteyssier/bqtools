@@ -1,23 +1,22 @@
 use std::io::Write;
 
 use anyhow::{bail, Result};
-use binseq::{cbq, BinseqWriterBuilder, SequencingSegment};
+use binseq::{cbq, BinseqWriterBuilder};
 use log::trace;
 use paraseq::{
     fastx::{self},
     prelude::{MultiParallelProcessor, PairedParallelProcessor, ParallelProcessor},
-    Record,
 };
 
 use crate::{
     cli::{BinseqConfig, BinseqMode},
     commands::{
         encode::{
-            processor::Encoder,
+            processor::{with_spot, Encoder},
             utils::{get_interleaved_sequence_len, get_sequence_len},
         },
         match_output,
-        utils::{settle_codecs, with_segments, CODEC_SAMPLE_SIZE},
+        utils::{settle_codecs, CODEC_SAMPLE_SIZE},
     },
     types::BoxedReader,
 };
@@ -124,13 +123,7 @@ fn push_sample_spots(
                 }
             }
         }
-        let spot_seqs: Vec<_> = spot.iter().map(Record::seq).collect();
-        let seg = |i: usize| {
-            SequencingSegment::new(&spot_seqs[i])
-                .opt_qual(spot[i].qual())
-                .header(spot[i].id())
-        };
-        if !with_segments(spot.len(), seg, None, |rec| w.push_sample(rec))? {
+        if !with_spot(&spot, |rec| w.push_sample(rec))? {
             break;
         }
     }

@@ -184,6 +184,11 @@ fn codec_label(col: &cbq::Column, block_version: u8, v1_level: Option<i32>) -> S
     }
 }
 
+/// Decoded size of `col`; `None` for the headers column of v1 blocks, which do not record it.
+fn raw_len(block_version: u8, attribute: cbq::Attribute, col: &cbq::Column) -> Option<u64> {
+    (block_version > 1 || attribute != cbq::Attribute::Headers).then_some(col.raw_len)
+}
+
 fn ratio(raw: u64, stored: u64) -> Option<f64> {
     (raw > 0 && stored > 0).then(|| raw as f64 / stored as f64)
 }
@@ -212,11 +217,10 @@ impl CbqInfo {
                 let label = codec_label(col, block.version(), header.v1_compression_level());
                 *s.codecs.entry(label).or_default() += 1;
                 s.stored_bytes += col.z_len;
-                // v1 blocks do not record the decoded size of the headers column
                 s.raw_bytes = s
                     .raw_bytes
-                    .filter(|_| block.version() > 1 || attribute != cbq::Attribute::Headers)
-                    .map(|r| r + col.raw_len);
+                    .zip(raw_len(block.version(), attribute, col))
+                    .map(|(sum, n)| sum + n);
                 column_bytes += col.z_len;
             }
             data_bytes += block.block_len() as u64;
@@ -369,8 +373,7 @@ fn print_block_headers(reader: &cbq::MmapReader) -> Result<()> {
             block.block_len()
         );
         for (attribute, col) in block.columns() {
-            let raw = (block.version() > 1 || attribute != cbq::Attribute::Headers)
-                .then_some(col.raw_len);
+            let raw = raw_len(block.version(), attribute, col);
             println!(
                 "  {:<10} {:<10} {:>12} {:>12} {:>8}",
                 attribute.name(),
@@ -491,41 +494,35 @@ pub fn run(args: &InfoCommand) -> Result<()> {
         return Ok(());
     }
 
-    // record counts only: skip building the full info (index loading)
-    if args.opts.view == InfoView::Num {
-        let mut num_ok = 0;
-        for path in &args.input {
-            match BinseqReader::new(path.as_str()).and_then(|r| r.num_records()) {
-                Ok(Some(n)) => {
-                    num_ok += 1;
-                    println!("{n}\t{path}");
-                }
-                Ok(None) => unreachable!("a file always knows its record count"),
-                Err(e) => warn!("Unable to read path: {path} - {e}"),
-            }
-        }
-        if num_ok == 0 {
-            bail!("No input could be read as a BINSEQ file");
-        }
-        return Ok(());
-    }
-
-    if args.opts.view == InfoView::Meta {
+    // record counts or metadata only: skip building the full info (index loading)
+    if matches!(args.opts.view, InfoView::Num | InfoView::Meta) {
         let mut num_ok = 0;
         let prefix = args.input.len() > 1;
         for path in &args.input {
-            match BinseqReader::new(path.as_str()) {
-                Ok(reader) => {
-                    num_ok += 1;
-                    for (key, value) in crate::commands::utils::reader_metadata(&reader) {
-                        if prefix {
-                            print!("{path}\t");
-                        }
-                        println!("{key}={value}");
+            let reader = match BinseqReader::new(path.as_str()) {
+                Ok(reader) => reader,
+                Err(e) => {
+                    warn!("Unable to read path: {path} - {e}");
+                    continue;
+                }
+            };
+            if args.opts.view == InfoView::Num {
+                match reader.num_records() {
+                    Ok(n) => println!("{}\t{path}", n.expect("a file knows its record count")),
+                    Err(e) => {
+                        warn!("Unable to read path: {path} - {e}");
+                        continue;
                     }
                 }
-                Err(e) => warn!("Unable to read path: {path} - {e}"),
+            } else {
+                for (key, value) in crate::commands::utils::reader_metadata(&reader) {
+                    if prefix {
+                        print!("{path}\t");
+                    }
+                    println!("{key}={value}");
+                }
             }
+            num_ok += 1;
         }
         if num_ok == 0 {
             bail!("No input could be read as a BINSEQ file");

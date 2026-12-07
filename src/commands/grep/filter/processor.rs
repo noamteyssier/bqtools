@@ -1,7 +1,7 @@
 use crate::{
     cli::FileFormat,
     commands::{
-        decode::{fill_qual, Batch, SeqRead, SplitWriter},
+        decode::{Batch, SplitWriter},
         grep::{Engine, SimpleRange, Spans},
         utils::with_slices,
     },
@@ -50,9 +50,6 @@ pub struct FilterProcessor {
     /// Local write buffers
     batch: Batch,
 
-    /// Placeholder quality buffer
-    qual: Vec<u8>,
-
     /// Write Options
     format: FileFormat,
     /// Segments to write
@@ -81,7 +78,6 @@ impl FilterProcessor {
     ) -> Self {
         Self {
             batch: Batch::new(&writer),
-            qual: Vec::new(),
             bits: engine.bitset(),
             spans: Spans::default(),
             // hit positions are only drawn for colored, non-inverted, written matches
@@ -167,26 +163,9 @@ impl ParallelProcessor for FilterProcessor {
             return Ok(());
         }
 
-        let has_quality = record.has_quality();
-        for seg in record.segments() {
-            let i = seg.index();
-            if !self.mask[i] {
-                continue;
-            }
-            let qual = if has_quality {
-                seg.qual()
-            } else {
-                fill_qual(&mut self.qual, seg.len())
-            };
-            let read = SeqRead {
-                header: seg.header(),
-                seq: seg.seq(),
-                qual,
-            };
-            let hits = self.collect_spans.then(|| &mut self.spans.0[i]);
-            self.batch.push(i, read, hits, self.format)?;
-        }
-
+        let hits = self.collect_spans.then_some(&mut self.spans.0[..]);
+        self.batch
+            .push_record(&record, &self.mask, hits, self.format)?;
         Ok(())
     }
 

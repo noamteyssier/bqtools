@@ -52,7 +52,7 @@ pub fn warn_deprecated_write(mode: BinseqMode) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     if mode != BinseqMode::Cbq {
         ONCE.call_once(|| {
-            warn!("Writing {} is deprecated and will be removed in a future release; write CBQ instead (reading it stays supported)", mode.extension().trim_start_matches('.').to_uppercase());
+            warn!("Writing {} is deprecated and will be removed in a future release; write CBQ instead (reading it stays supported)", mode.name());
         });
     }
 }
@@ -70,13 +70,7 @@ pub fn builder_from_reader(
     meta: &MetaOverrides,
 ) -> Result<BinseqWriterBuilder> {
     warn_deprecated_write(mode);
-    if mode != BinseqMode::Cbq && !meta.metadata.is_empty() {
-        anyhow::bail!(
-            "`--meta` needs cbq output; {} stores no metadata",
-            mode.name()
-        );
-    }
-    check_segments_meta(&meta.metadata, reader.num_segments())?;
+    meta.check(Some(mode), reader.num_segments())?;
     Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed
@@ -280,7 +274,7 @@ pub fn check_segments_meta(entries: &[(String, String)], n: usize) -> Result<()>
 
 /// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
 /// file-name part (no path separators, not `.`/`..`).
-pub fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
+fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
     let names: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
     let usable =
         |s: &String| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);

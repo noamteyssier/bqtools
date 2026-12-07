@@ -6,6 +6,8 @@
 //! one sequence per segment.
 
 use aho_corasick::AhoCorasick;
+use std::ops::Range;
+
 use anyhow::Result;
 use fixedbitset::FixedBitSet;
 #[cfg(feature = "fuzzy")]
@@ -40,11 +42,6 @@ impl Spans {
             *start += offset;
             *end += offset;
         }
-    }
-
-    /// Takes the spans of segment `i` (empty if it has none).
-    pub fn take(&mut self, i: usize) -> Vec<Span> {
-        self.0.get_mut(i).map_or_else(Vec::new, std::mem::take)
     }
 }
 
@@ -164,10 +161,8 @@ impl Set {
 /// Finds which patterns of the pattern sets occur in a record.
 #[derive(Clone)]
 pub struct Engine {
-    /// Each set with the segments it is searched in
-    sets: Vec<(Target, Set)>,
-    /// Global pattern index of the first pattern in each set
-    offsets: Vec<usize>,
+    /// Each set with the segments it is searched in and its patterns' global indices
+    sets: Vec<(Target, Set, Range<usize>)>,
     /// Total number of patterns
     len: usize,
 }
@@ -176,18 +171,17 @@ impl Engine {
         patterns: &PatternSets,
         mut compile: impl FnMut(&super::PatternCollection) -> Result<Set>,
     ) -> Result<Self> {
-        let mut offsets = Vec::new();
         let mut len = 0;
         let sets = patterns
             .0
             .iter()
             .map(|set| {
-                offsets.push(len);
-                len += set.patterns.len();
-                Ok((set.target.clone(), compile(&set.patterns)?))
+                let range = len..len + set.patterns.len();
+                len = range.end;
+                Ok((set.target.clone(), compile(&set.patterns)?, range))
             })
             .collect::<Result<_>>()?;
-        Ok(Self { sets, offsets, len })
+        Ok(Self { sets, len })
     }
 
     /// Fixed-string matching.
@@ -226,7 +220,7 @@ impl Engine {
     /// Whether any pattern occurs in the record, searched like [`Self::hit`]
     /// but stopping at the first hit.
     pub fn any(&mut self, seqs: &[&[u8]]) -> bool {
-        self.sets.iter_mut().any(|(target, set)| {
+        self.sets.iter_mut().any(|(target, set, _)| {
             seqs.iter()
                 .enumerate()
                 .any(|(i, seq)| !seq.is_empty() && target.contains(i) && set.scan_any(seq))
@@ -239,18 +233,14 @@ impl Engine {
     /// [`Self::bitset`].
     pub fn all(&mut self, seqs: &[&[u8]], bits: &mut FixedBitSet) -> bool {
         bits.clear();
-        let ends = self.offsets.iter().skip(1).copied().chain([self.len]);
-        self.sets
-            .iter_mut()
-            .zip(self.offsets.iter().copied().zip(ends))
-            .all(|((target, set), (start, end))| {
-                let targeted = seqs
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| target.contains(*i))
-                    .map(|(_, seq)| *seq);
-                set.scan_all(targeted, start..end, bits)
-            })
+        self.sets.iter_mut().all(|(target, set, range)| {
+            let targeted = seqs
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| target.contains(*i))
+                .map(|(_, seq)| *seq);
+            set.scan_all(targeted, range.clone(), bits)
+        })
     }
 
     /// An empty bitset with one bit per pattern, for [`Self::hit`].
@@ -267,10 +257,10 @@ impl Engine {
             spans.reset(seqs.len());
         }
         for (i, seq) in seqs.iter().enumerate().filter(|(_, seq)| !seq.is_empty()) {
-            for ((target, set), &offset) in self.sets.iter_mut().zip(&self.offsets) {
+            for (target, set, range) in &mut self.sets {
                 if target.contains(i) {
                     let sp = spans.as_deref_mut().map(|spans| &mut spans.0[i]);
-                    set.scan(seq, offset, bits, sp);
+                    set.scan(seq, range.start, bits, sp);
                 }
             }
         }
@@ -328,8 +318,8 @@ mod tests {
             Some(&mut spans),
         );
         let spans = PairSpans {
-            primary: spans.take(0),
-            secondary: spans.take(1),
+            primary: std::mem::take(&mut spans.0[0]),
+            secondary: std::mem::take(&mut spans.0[1]),
         };
         (bits.ones().collect(), spans)
     }

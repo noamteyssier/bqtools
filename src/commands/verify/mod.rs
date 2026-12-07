@@ -7,28 +7,9 @@ use serde::Serialize;
 
 use crate::{
     cli::{InputBinseq, VerifyCommand, VerifyOptions},
-    commands::utils::segment_labels,
+    commands::utils::{record_fields, segment_labels},
 };
 use processor::{FieldMask, VerifyProcessor};
-
-/// Whether `reader`'s underlying file actually stores per-record headers.
-///
-/// BQ never supports headers at all. For VBQ/CBQ files that don't store
-/// them, [`BinseqRecord::sheader`](binseq::BinseqRecord::sheader)/`xheader`
-/// still return *something* - a string synthesized from the record's
-/// position in the file - for use by commands like `decode` that need a
-/// name to print. That fallback must never be hashed by `verify`: it isn't
-/// real header data, and it would leak record order into a checksum that's
-/// supposed to be order-independent.
-fn reader_has_headers(reader: &BinseqReader) -> bool {
-    match reader {
-        BinseqReader::Bq(_) => false,
-        BinseqReader::Vbq(reader) => reader.header().headers,
-        BinseqReader::Cbq(reader) => reader.header().has_headers(),
-        BinseqReader::CbqStream(reader) => reader.header().has_headers(),
-        _ => unimplemented!("Unrecognized reader type"),
-    }
-}
 
 fn field_mask(opts: &VerifyOptions) -> Result<FieldMask> {
     let fields = FieldMask {
@@ -74,17 +55,15 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
         .strict_mask(&segment_labels(&reader))
         .map_err(|e| anyhow::anyhow!("`--seg {}` on `{path}`: {e}", args.opts.seg))?;
 
-    let (stored_qual, stored_flags) = match &reader {
-        BinseqReader::Bq(_) => (false, false),
-        BinseqReader::Vbq(r) => (r.header().qual, r.header().flags),
-        BinseqReader::Cbq(r) => (r.header().has_qualities(), r.header().has_flags()),
-        BinseqReader::CbqStream(r) => (r.header().has_qualities(), r.header().has_flags()),
-        _ => unimplemented!("Unrecognized reader type"),
-    };
-    if fields.headers && !reader_has_headers(&reader) {
+    // Files without stored headers still synthesize one per record from its position;
+    // hashing it would leak record order into an order-independent checksum.
+    let [stored_qual, stored_headers, stored_flags] = record_fields(&reader);
+    // verify has never hashed BQ flags; keep BQ checksums stable
+    let stored_flags = stored_flags && !matches!(reader, BinseqReader::Bq(_));
+    if fields.headers && !stored_headers {
         warn!("`{path}` has no header data; excluding headers from the checksum");
     }
-    fields.headers &= reader_has_headers(&reader);
+    fields.headers &= stored_headers;
     fields.qual &= stored_qual;
     fields.flags &= stored_flags;
     if !(fields.seq || fields.qual || fields.headers || fields.flags) {

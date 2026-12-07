@@ -6,7 +6,7 @@ use clap::Parser;
 use log::{debug, error, warn};
 use paraseq::{fastx, ReaderBuilder};
 
-use crate::{cli::BinseqMode, types::BoxedReader};
+use crate::types::BoxedReader;
 
 use super::{formats::format_parser, FileFormat};
 
@@ -253,18 +253,6 @@ impl InputBinseq {
                 }),
             ) => Ok(start.unwrap_or(0)..end),
             (None, Some(_)) => bail!("`--span` on a stream needs an end (e.g. `..1000`)"),
-        }
-    }
-
-    pub fn mode(&self) -> Result<BinseqMode> {
-        if self.is_stdin() {
-            return Ok(BinseqMode::Cbq); // only CBQ streams; don't consume stdin
-        }
-        match BinseqReader::new(&self.input)? {
-            BinseqReader::Bq(_) => Ok(BinseqMode::Bq),
-            BinseqReader::Vbq(_) => Ok(BinseqMode::Vbq),
-            BinseqReader::Cbq(_) | BinseqReader::CbqStream(_) => Ok(BinseqMode::Cbq),
-            _ => unimplemented!("Unrecognized reader type"),
         }
     }
 }

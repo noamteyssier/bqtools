@@ -304,6 +304,16 @@ impl MetaOverrides {
         }
         base
     }
+
+    /// Rejects `--meta` unless the output (`None`: not BINSEQ) is cbq, and a `segments`
+    /// entry that does not name each of the `n` segments.
+    pub fn check(&self, mode: Option<BinseqMode>, n: usize) -> Result<()> {
+        match mode {
+            _ if self.metadata.is_empty() => Ok(()),
+            Some(BinseqMode::Cbq) => crate::commands::check_segments_meta(&self.metadata, n),
+            _ => bail!("`--meta` needs cbq output (e.g. `-o out.cbq`)"),
+        }
+    }
 }
 
 /// Parses `KEY=VALUE` (the value may contain `=`; the key may not be empty).
