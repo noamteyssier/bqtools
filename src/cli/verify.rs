@@ -13,7 +13,7 @@ use super::{input::Span, SegmentSelect};
 /// Use this to confirm that two BINSEQ files carry the same data even if a
 /// parallel encoder wrote them in different record orders. Caveats: bq/vbq
 /// encodes of input containing `N` differ between runs under the default
-/// random N policy (use `-p a`), headers are never stored in bq files, and
+/// random N policy (use `--policy a`), headers are never stored in bq files, and
 /// `--span` selects records by file position, so spans are order-dependent.
 ///
 /// Prints `<16-hex checksum>\t<num_records>\t<path>` for each input.

@@ -370,16 +370,12 @@ pub struct OutputBinseqOptions {
     #[clap(short = 'm', long)]
     pub mode: Option<BinseqMode>,
 
-    /// Policy for handling Ns in sequences
-    ///
-    /// Only applied with 2-bit encoding (bq/vbq); cbq stores Ns directly.
-    #[clap(short = 'p', long, default_value = "r")]
+    /// Policy for handling Ns in sequences (bq/vbq only; cbq stores Ns directly)
+    #[clap(long, default_value = "r", hide = true)]
     pub policy: PolicyWrapper,
 
-    /// Encoding bitsize (2 or 4 bits per nucleotide)
-    ///
-    /// Used by bq+vbq; ignored by cbq.
-    #[clap(short = 'S', long, default_value = "2", value_parser = parse_bitsize())]
+    /// Encoding bitsize, 2 or 4 bits per nucleotide (bq/vbq only)
+    #[clap(long, default_value = "2", value_parser = parse_bitsize(), hide = true)]
     bitsize: u8,
 
     /// Exclude sequence names (headers) in the binseq file
@@ -388,11 +384,8 @@ pub struct OutputBinseqOptions {
     #[clap(short = 'H', long)]
     skip_headers: bool,
 
-    /// Skip ZSTD compression of VBQ blocks (default: compressed)
-    ///
-    /// Only used by vbq; bq is never compressed and cbq always is (columns that
-    /// would not shrink are stored raw).
-    #[clap(short = 'u', long)]
+    /// Skip ZSTD compression of VBQ blocks (vbq only)
+    #[clap(long, hide = true)]
     pub uncompressed: bool,
 
     /// Skip inclusion of quality scores (default: included)
@@ -436,34 +429,18 @@ pub struct OutputBinseqOptions {
     /// tokenizes read names (Illumina-style names shrink ~4x) but decodes slower than zstd.
     #[clap(long, value_enum, default_value = "auto")]
     pub header_codec: HeaderCodec,
-
-    /// Archive mode
-    ///
-    /// Sets 4-bit encoding, keeps headers and quality scores, uses a 200M block
-    /// size, and enables zstd compression. Intended for vbq; it does not change
-    /// `--mode`, so pair it with `-o out.vbq` or `-m vbq`.
-    #[clap(short = 'A', long, conflicts_with_all = ["uncompressed", "skip_headers", "bitsize", "block_size", "skip_quality", "level"])]
-    pub archive: bool,
 }
 impl OutputBinseqOptions {
     pub fn headers(&self) -> bool {
-        self.archive || !self.skip_headers
-    }
-
-    pub fn block_size(&self) -> usize {
-        if self.archive {
-            200 * 1024 * 1024
-        } else {
-            self.block_size
-        }
+        !self.skip_headers
     }
 
     pub fn compress(&self) -> bool {
-        self.archive || !self.uncompressed
+        !self.uncompressed
     }
 
     pub fn quality(&self) -> bool {
-        self.archive || !self.skip_quality
+        !self.skip_quality
     }
 
     pub fn threads(&self) -> usize {
@@ -472,7 +449,7 @@ impl OutputBinseqOptions {
 
     pub fn bitsize(&self) -> BitSize {
         // `parse_bitsize` restricts the value to 2 or 4
-        if self.archive || self.bitsize == 4 {
+        if self.bitsize == 4 {
             BitSize::Four
         } else {
             BitSize::Two
@@ -659,7 +636,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
         BinseqConfig {
             compress: options.compress(),
             quality: options.quality(),
-            block_size: options.block_size(),
+            block_size: options.block_size,
             policy: options.policy.into(),
             bitsize: options.bitsize(),
             headers: options.headers(),
@@ -755,7 +732,7 @@ mod tests {
 
     #[test]
     fn test_bitsize_rejects_invalid_values() {
-        assert!(OutputBinseq::try_parse_from(["output", "-S", "3"]).is_err());
-        assert!(OutputBinseq::try_parse_from(["output", "-S", "4"]).is_ok());
+        assert!(OutputBinseq::try_parse_from(["output", "--bitsize", "3"]).is_err());
+        assert!(OutputBinseq::try_parse_from(["output", "--bitsize", "4"]).is_ok());
     }
 }
