@@ -30,6 +30,9 @@ pub enum InfoView {
     Num,
     /// File metadata as a JSON array (one object per input)
     Json,
+    /// The metadata entries, one `KEY=VALUE` per line (cbq; prefixed `<path>\t` for
+    /// several inputs)
+    Meta,
     /// The block index (vbq/cbq; bq files have no index)
     Index,
     /// A per-block table of codecs and sizes (cbq only; other inputs are skipped)

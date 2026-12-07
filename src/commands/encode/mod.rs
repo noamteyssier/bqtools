@@ -299,6 +299,7 @@ fn warn_skipped(num_given: usize, num_kept: usize) {
 }
 
 pub fn run(args: &EncodeCommand) -> Result<()> {
+    check_segments_meta(args)?;
     if args.input.manifest.is_some() {
         trace!("launching encode-manifest");
         run_manifest(args)
@@ -314,6 +315,16 @@ pub fn run(args: &EncodeCommand) -> Result<()> {
             }
         })
     }
+}
+
+/// Rejects a `segments` metadata entry that does not name every segment of the records.
+fn check_segments_meta(args: &EncodeCommand) -> Result<()> {
+    let n = match args.input.segments {
+        Some(n) => n.into(),
+        None if args.input.paired() || args.input.interleaved => 2,
+        None => 1,
+    };
+    crate::commands::utils::check_segments_meta(&args.output.metadata, n)
 }
 
 #[cfg(test)]
@@ -549,6 +560,20 @@ mod tests {
             "a=1",
         ])?;
         assert!(super::run(&cmd).is_err());
+
+        // `segments` must name each segment: 3 names for single-segment records fail
+        let meta = |value: &str| {
+            crate::cli::EncodeCommand::try_parse_from([
+                "encode",
+                fq.path().to_str().unwrap(),
+                "-o",
+                out.path().to_str().unwrap(),
+                "--meta",
+                value,
+            ])
+        };
+        assert!(super::run(&meta("segments=R1,R2,I1")?).is_err());
+        super::run(&meta("segments=I1")?)?;
         Ok(())
     }
 

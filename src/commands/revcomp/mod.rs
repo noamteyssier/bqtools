@@ -14,7 +14,12 @@ pub fn run(args: &RevcompCommand) -> Result<()> {
     let mask = args.seg.mask(&segment_labels(&reader))?;
 
     let range = args.input.range(reader.num_records()?)?;
-    let builder = builder_from_reader(&reader, args.input.path(), args.output.mode())?;
+    let builder = builder_from_reader(
+        &reader,
+        args.input.path(),
+        args.output.mode(),
+        &args.output.meta,
+    )?;
     let ohandle = args.output.as_writer()?;
     let writer = builder.build(ohandle)?;
     let mut processor = RevCompProcessor::new(writer, mask)?;

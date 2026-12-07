@@ -50,7 +50,7 @@ fn make_sample(args: &SampleCommand, range: std::ops::Range<usize>) -> Option<Sa
 fn run_binseq(args: &SampleCommand) -> Result<()> {
     let reader = args.input.reader()?;
     let path = args.output.output.as_deref();
-    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path))?
+    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path), &args.meta)?
         .build(super::match_output(path)?)?;
     let range = args.input.range(reader.num_records()?)?;
     let mut proc = Sampler {
@@ -73,6 +73,9 @@ pub fn run(args: &SampleCommand) -> Result<()> {
         .is_some_and(|p| BinseqMode::determine(p).is_ok())
     {
         return run_binseq(args);
+    }
+    if !args.meta.metadata.is_empty() {
+        anyhow::bail!("`--meta` needs a cbq output (`-o out.cbq`)");
     }
     run_with(&args.input, &args.output, |range| make_sample(args, range))?;
     Ok(())
@@ -275,6 +278,51 @@ mod tests {
             unique.len() > 1,
             "all seeds produced the same count — suspicious: {counts:?}"
         );
+        Ok(())
+    }
+
+    /// Rewriting a CBQ file keeps its metadata (sample, split and revcomp share the builder).
+    #[test]
+    fn test_sample_keeps_metadata() -> Result<()> {
+        let fq = write_fastx().call()?;
+        let cbq = NamedTempFile::with_suffix(".cbq")?;
+        crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            fq.path().to_str().unwrap(),
+            "-o",
+            cbq.path().to_str().unwrap(),
+            "--meta",
+            "segments=I1",
+            "--meta",
+            "sample=S1",
+        ])?)?;
+        let out = NamedTempFile::with_suffix(".cbq")?;
+        sample(cbq.path(), out.path(), 0.5, 42, 1)?;
+        let reader = binseq::BinseqReader::new(out.path().to_str().unwrap())?;
+        let meta: Vec<_> = reader.metadata().unwrap().iter().collect();
+        assert_eq!(meta, [("segments", "I1"), ("sample", "S1")]);
+
+        // `--meta` replaces a key in place and appends a new one; FASTQ output refuses it
+        let with_meta = |out: &std::path::Path| {
+            crate::cli::SampleCommand::try_parse_from([
+                "sample",
+                cbq.path().to_str().unwrap(),
+                "-F",
+                "0.5",
+                "-o",
+                out.to_str().unwrap(),
+                "--meta",
+                "sample=S2",
+                "--meta",
+                "lane=1",
+            ])
+        };
+        super::run(&with_meta(out.path())?)?;
+        let reader = binseq::BinseqReader::new(out.path().to_str().unwrap())?;
+        let meta: Vec<_> = reader.metadata().unwrap().iter().collect();
+        assert_eq!(meta, [("segments", "I1"), ("sample", "S2"), ("lane", "1")]);
+        let fq_out = NamedTempFile::with_suffix(".fq")?;
+        assert!(super::run(&with_meta(fq_out.path())?).is_err());
         Ok(())
     }
 }

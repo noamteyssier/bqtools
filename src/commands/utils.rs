@@ -19,7 +19,7 @@ use gzp::{
 };
 use log::{trace, warn};
 
-use crate::cli::BinseqMode;
+use crate::cli::{BinseqMode, MetaOverrides};
 #[cfg(feature = "fuzzy")]
 use sassy::{profiles::Iupac, EncodedPatterns, Searcher};
 
@@ -57,7 +57,8 @@ pub fn warn_deprecated_write(mode: BinseqMode) {
     }
 }
 
-/// Builds a `mode` writer with the record layout of the input at `path` (read by `reader`).
+/// Builds a `mode` writer with the record layout and metadata (plus `meta`) of the input
+/// at `path` (read by `reader`).
 ///
 /// CBQ output works from any input and uses the default codec settings, settled once from
 /// the start of the input. BQ and VBQ writing is deprecated, so those need an input of
@@ -66,8 +67,16 @@ pub fn builder_from_reader(
     reader: &BinseqReader,
     path: &str,
     mode: BinseqMode,
+    meta: &MetaOverrides,
 ) -> Result<BinseqWriterBuilder> {
     warn_deprecated_write(mode);
+    if mode != BinseqMode::Cbq && !meta.metadata.is_empty() {
+        anyhow::bail!(
+            "`--meta` needs cbq output; {} stores no metadata",
+            mode.name()
+        );
+    }
+    check_segments_meta(&meta.metadata, reader.num_segments())?;
     Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed
@@ -78,7 +87,14 @@ pub fn builder_from_reader(
         (BinseqReader::Bq(r), BinseqMode::Bq) => BinseqWriterBuilder::from_bq_header(r.header()),
         #[allow(deprecated)]
         (BinseqReader::Vbq(r), BinseqMode::Vbq) => BinseqWriterBuilder::from_vbq_header(r.header()),
-        (_, BinseqMode::Cbq) => settle_from_file(cbq_builder(reader, record_fields(reader)), path)?,
+        (_, BinseqMode::Cbq) => settle_from_file(
+            cbq_builder(
+                reader,
+                record_fields(reader),
+                &meta.apply(reader_metadata(reader)),
+            ),
+            path,
+        )?,
         (_, mode) => anyhow::bail!(
             "writing {} needs {} input; write CBQ instead (e.g. `-o out.cbq`)",
             mode.name(),
@@ -123,17 +139,31 @@ pub fn record_fields(reader: &BinseqReader) -> [bool; 3] {
     }
 }
 
+/// The metadata entries of `reader`, in order (none for BQ/VBQ).
+pub fn reader_metadata(reader: &BinseqReader) -> Vec<(String, String)> {
+    reader
+        .metadata()
+        .iter()
+        .flat_map(|m| m.iter())
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
 /// A CBQ builder for `reader`'s segment count (and block size, for CBQ input) storing
-/// `[qualities, headers, flags]`, with default codec settings.
+/// `[qualities, headers, flags]` and `metadata`, with default codec settings.
 pub fn cbq_builder(
     reader: &BinseqReader,
     [quality, headers, flags]: [bool; 3],
+    metadata: &[(String, String)],
 ) -> BinseqWriterBuilder {
     let builder = BinseqWriterBuilder::new(Format::Cbq)
         .segments(reader.num_segments() as u8)
         .quality(quality)
         .headers(headers)
         .flags(flags);
+    let builder = metadata
+        .iter()
+        .fold(builder, |b, (key, value)| b.metadata(key, value));
     match reader {
         BinseqReader::Cbq(r) => builder.block_size(r.header().block_size as usize),
         _ => builder,
@@ -237,9 +267,20 @@ pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
         .unwrap_or_else(|| (1..=n).map(|i| format!("R{i}")).collect())
 }
 
+/// Rejects a `--meta` [`SEGMENTS_KEY`] entry in `entries` that does not name each of `n`
+/// segments.
+pub fn check_segments_meta(entries: &[(String, String)], n: usize) -> Result<()> {
+    if let Some((_, value)) = entries.iter().find(|(k, _)| k == SEGMENTS_KEY) {
+        if parse_segment_names(value, n).is_none() {
+            anyhow::bail!("--meta {SEGMENTS_KEY}={value} must give {n} unique comma-separated names (one per segment) usable in file names");
+        }
+    }
+    Ok(())
+}
+
 /// `n` unique names from comma-separated `value`; `None` unless each is a non-empty
 /// file-name part (no path separators, not `.`/`..`).
-fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
+pub fn parse_segment_names(value: &str, n: usize) -> Option<Vec<String>> {
     let names: Vec<String> = value.split(',').map(|s| s.trim().to_string()).collect();
     let usable =
         |s: &String| !s.is_empty() && s != "." && s != ".." && !s.contains(['/', '\\', '\0']);

@@ -30,11 +30,25 @@ Every command handles any number of segments.
 
 ## Metadata
 
-[`--meta`](../commands/encode.md#encode--metadata) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them. The `segments` key names the segments, comma-separated in order: `decode --prefix` and `grep --prefix` use those names for their files.
+[`--meta`](../commands/encode.md#encode--metadata) adds `KEY=VALUE` entries to a cbq file's metadata section (repeatable; keys are unique and keep their order). [`info`](inspecting.md#info) lists them.
 
 ```bash
 bqtools encode sample_R1.fq.gz sample_R2.fq.gz sample_I1.fq.gz --segments 3 \
     --meta sample=S1 --meta segments=R1,R2,I1 -o sample.cbq
+```
+
+bqtools stores any key and value as-is. It reads one key itself:
+
+| Key | Value | Used by |
+|---|---|---|
+| `segments` | One name per segment, comma-separated in order (e.g. `R1,R2,I1`). Names must be unique and usable in file names. | `decode --prefix` and `grep --prefix` name their files after it; `-s/--seg`, `grep -e SEG:…` and `--seg-file SEG:…` accept the names. Without it, segments are `R1`..`RN`. |
+
+`encode` rejects a `segments` value that does not give one name per segment. A file from another writer with an invalid value is still read: bqtools warns and uses `R1`..`RN`.
+
+`cat`, `sample`, `split` and `revcomp` keep the input's entries when they write cbq (`cat` keeps the entries every input stores with the same value, and warns about the rest). Their `--meta KEY=VALUE` sets an entry on the output, replacing the input's value for that key. To change a file's metadata, rewrite it:
+
+```bash
+bqtools cat sample.cbq --meta sample=S2 -o renamed.cbq
 ```
 
 The variant comes from [`-m`](../commands/encode.md#encode--mode), else the `-o` extension, else `cbq`.

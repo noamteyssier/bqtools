@@ -11,7 +11,10 @@ use crate::{
     cli::{BinseqMode, CatCommand},
     commands::{
         encode::processor::Encoder,
-        utils::{cbq_builder, record_fields, settle_from_file, warn_deprecated_write},
+        utils::{
+            cbq_builder, check_segments_meta, reader_metadata, record_fields, settle_from_file,
+            warn_deprecated_write,
+        },
     },
 };
 
@@ -25,6 +28,23 @@ fn same_header<H: PartialEq>(paths: &[String], get: impl Fn(&str) -> Result<H>) 
         }
     }
     Ok(first)
+}
+
+/// The metadata entries every input stores with the same value, in the first input's
+/// order; warns once about each entry dropped.
+fn shared_metadata(readers: &[BinseqReader]) -> Vec<(String, String)> {
+    let all: Vec<_> = readers.iter().map(reader_metadata).collect();
+    let mut seen = std::collections::HashSet::new();
+    let (shared, dropped): (Vec<_>, Vec<_>) = all
+        .iter()
+        .flatten()
+        .filter(|entry| seen.insert(*entry))
+        .cloned()
+        .partition(|entry| all.iter().all(|m| m.contains(entry)));
+    for (key, value) in dropped {
+        warn!("Dropping `{key}={value}` metadata: not stored alike by every input");
+    }
+    shared
 }
 
 fn input_mode(reader: &BinseqReader) -> BinseqMode {
@@ -76,6 +96,13 @@ pub fn run(args: CatCommand) -> Result<()> {
             mode.name()
         );
     }
+    if mode != BinseqMode::Cbq && !args.output.meta.metadata.is_empty() {
+        bail!(
+            "`--meta` needs cbq output; {} stores no metadata",
+            mode.name()
+        );
+    }
+    check_segments_meta(&args.output.meta.metadata, first.num_segments())?;
     match mode {
         // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),
@@ -112,8 +139,9 @@ pub fn run(args: CatCommand) -> Result<()> {
             if fields != record_fields(first) {
                 warn!("Not every input stores qualities, headers and flags alike; the output keeps only those all inputs store");
             }
+            let metadata = args.output.meta.apply(shared_metadata(&readers));
             let out = args.output.as_writer()?;
-            let builder = settle_from_file(cbq_builder(first, fields), &paths[0])?;
+            let builder = settle_from_file(cbq_builder(first, fields, &metadata), &paths[0])?;
             run_cat(args, builder.build(out)?)
         }
     }
@@ -242,6 +270,30 @@ mod tests {
                 "cat compressed count wrong for {mode:?} {comp:?}"
             );
         }
+        Ok(())
+    }
+
+    /// cat keeps the metadata entries every input stores alike, in order.
+    #[test]
+    fn test_cat_shared_metadata() -> Result<()> {
+        let encode_meta = |meta: &[&str]| -> Result<NamedTempFile> {
+            let fq = write_fastx().call()?;
+            let out = NamedTempFile::with_suffix(".cbq")?;
+            let mut argv = vec!["encode", fq.path().to_str().unwrap()];
+            argv.extend(["-o", out.path().to_str().unwrap()]);
+            for m in meta {
+                argv.extend(["--meta", m]);
+            }
+            crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from(argv)?)?;
+            Ok(out)
+        };
+        let a = encode_meta(&["segments=X", "sample=S1", "run=7"])?;
+        let b = encode_meta(&["run=7", "sample=S2", "segments=X", "lane=1"])?;
+        let out = NamedTempFile::with_suffix(".cbq")?;
+        cat(&[a.path(), b.path()], out.path())?;
+        let reader = binseq::BinseqReader::new(out.path().to_str().unwrap())?;
+        let meta: Vec<_> = reader.metadata().unwrap().iter().collect();
+        assert_eq!(meta, [("segments", "X"), ("run", "7")]);
         Ok(())
     }
 }

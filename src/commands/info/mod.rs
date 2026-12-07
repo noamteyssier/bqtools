@@ -268,13 +268,16 @@ impl CbqInfo {
             "File Size           : {}",
             pprint_block_size(self.file_size as f64)
         );
-        section("           Metadata            ");
+        section("            Layout             ");
         println!("Segments            : {}", self.segments);
         println!("Quality             : {}", self.quality);
         println!("Headers             : {}", self.headers);
         println!("Flags               : {}", self.flags);
-        for (key, value) in &self.metadata {
-            println!("{key:<20}: {value}");
+        if !self.metadata.is_empty() {
+            section("           Metadata            ");
+            for (key, value) in &self.metadata {
+                println!("{key:<20}: {value}");
+            }
         }
         section("          Compression          ");
         println!(
@@ -507,6 +510,29 @@ pub fn run(args: &InfoCommand) -> Result<()> {
         return Ok(());
     }
 
+    if args.opts.view == InfoView::Meta {
+        let mut num_ok = 0;
+        let prefix = args.input.len() > 1;
+        for path in &args.input {
+            match BinseqReader::new(path.as_str()) {
+                Ok(reader) => {
+                    num_ok += 1;
+                    for (key, value) in crate::commands::utils::reader_metadata(&reader) {
+                        if prefix {
+                            print!("{path}\t");
+                        }
+                        println!("{key}={value}");
+                    }
+                }
+                Err(e) => warn!("Unable to read path: {path} - {e}"),
+            }
+        }
+        if num_ok == 0 {
+            bail!("No input could be read as a BINSEQ file");
+        }
+        return Ok(());
+    }
+
     // all other cases
     let all_info: Vec<BinseqInfo> = args
         .input
@@ -654,6 +680,7 @@ mod tests {
                 &[][..],
                 &["--view", "num"],
                 &["--view", "json"],
+                &["--view", "meta"],
                 &["--view", "index"],
                 &["--view", "blocks"],
             ] {
