@@ -108,7 +108,7 @@ bqtools grep reads.cbq --file patterns.fa -P -z
 
 ## Demultiplex with split
 
-`split` writes each record to `<alias>.<ext>` in the input's variant. Records matching no pattern, or more than one, go to `unmatched`.
+`split` writes each record to `<alias>.cbq`. Records matching no pattern, or more than one, go to `unmatched`.
 
 ```bash
 # one file per alias under ./split_outs

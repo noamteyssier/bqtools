@@ -58,7 +58,7 @@ bqtools sample reads.cbq -F 0.1 -S 7 -o subset.fq
 # paired into subset_R1.fq / subset_R2.fq
 bqtools sample sample.cbq -F 0.5 --prefix subset -f q
 
-# into a new BINSEQ file (extension must match the input: .bq, .vbq, .cbq)
+# into a new cbq file, from any input
 bqtools sample reads.cbq -F 0.1 -o subset.cbq
 ```
 
@@ -69,11 +69,11 @@ bqtools cat lane1.cbq lane2.cbq -o merged.cbq
 ```
 
 !!! note
-    All inputs must be the same variant with identical headers (paired, quality, headers, bitsize). For vbq/cbq, record order is not preserved.
+    Inputs may mix variants (bq, vbq, cbq) but need the same number of segments per record. The output is cbq, keeping qualities and headers only if every input has them. Record order is not preserved.
 
 ## Reverse complement
 
-The output keeps the input's variant, so the extension must match.
+The output is cbq, whatever the input variant.
 
 ```bash
 # every segment

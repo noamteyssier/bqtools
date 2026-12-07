@@ -107,7 +107,7 @@ bqtools encode reads.fastq -o reads.cbq --header-codec nametok
 bqtools encode reads.fastq -o reads.cbq --quality-codec trie
 ```
 
-Commands that write cbq from cbq (`cat`, `sample`, `split`, `revcomp`) use these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
+Commands that rewrite BINSEQ files (`cat`, `sample`, `split`, `revcomp`) write cbq with these defaults, not the input's codecs. [`info`](inspecting.md#info) shows what each file used.
 
 ## Many files
 
