@@ -115,7 +115,7 @@ bqtools grep reads.cbq --file patterns.fa -P -z
 bqtools split sample.cbq --seg-file 1:patterns.tsv
 
 # custom directory, keep only files with 100+ records
-bqtools split sample.cbq --seg-file 1:patterns.tsv --basepath by_sample --min-records 100
+bqtools split sample.cbq --seg-file 1:patterns.tsv -o by_sample --min-records 100
 
 # fuzzy, and don't write unmatched records
 bqtools split sample.cbq --seg-file 1:patterns.tsv -z -k 1 --skip-unmatched

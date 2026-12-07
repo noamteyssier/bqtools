@@ -35,7 +35,7 @@ bqtools grep sub.cbq --seg-file 1:patterns.tsv -P
 ## Demultiplex and tally
 
 ```bash
-bqtools split sample.cbq --seg-file 1:patterns.tsv --basepath demux
+bqtools split sample.cbq --seg-file 1:patterns.tsv -o demux
 bqtools info demux/*.cbq --num | sort -k1,1nr
 ```
 
