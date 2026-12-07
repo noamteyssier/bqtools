@@ -24,8 +24,7 @@ bqtools info ./run/*.cbq --view num | awk '{s += $1} END {print s}'
 ## Subsample, then search
 
 ```bash
-bqtools sample sample.cbq -F 0.01 -S 42 -o sub.fq
-bqtools encode sub.fq -o sub.cbq
+bqtools sample sample.cbq -F 0.01 -S 42 -o sub.cbq
 bqtools grep sub.cbq --seg-file 1:patterns.tsv -P
 ```
 
