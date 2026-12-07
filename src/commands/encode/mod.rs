@@ -10,7 +10,6 @@ use anyhow::{bail, Result};
 use log::{debug, error, info, trace, warn};
 
 use regex::Regex;
-use walkdir::WalkDir;
 
 #[cfg(feature = "htslib")]
 use encode::encode_htslib;
@@ -264,30 +263,6 @@ fn process_file_list(args: &EncodeCommand, file_queue: Vec<PathBuf>) -> Result<(
     process_queue(&args, pqueue, regex)
 }
 
-fn run_recursive(args: &EncodeCommand) -> Result<()> {
-    let dir = args.input.as_directory()?;
-
-    info!("Processing files in directory: {}", dir.display());
-
-    let regex = file_regex(args.input.batch_encoding_options.paired);
-
-    let dir_walker = if let Some(max_depth) = args.input.recursion.depth {
-        WalkDir::new(dir).max_depth(max_depth)
-    } else {
-        WalkDir::new(dir)
-    };
-
-    let file_queue = filter_valid_paths(
-        dir_walker
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .map(|e| e.path().to_owned()),
-        regex,
-    )?;
-
-    process_file_list(args, file_queue)
-}
-
 fn run_manifest(args: &EncodeCommand) -> Result<()> {
     let Some(manifest) = &args.input.manifest else {
         bail!("No manifest file provided");
@@ -324,10 +299,7 @@ fn warn_skipped(num_given: usize, num_kept: usize) {
 }
 
 pub fn run(args: &EncodeCommand) -> Result<()> {
-    if args.input.recursive {
-        trace!("launching encode-recursive");
-        run_recursive(args)
-    } else if args.input.manifest.is_some() {
+    if args.input.manifest.is_some() {
         trace!("launching encode-manifest");
         run_manifest(args)
     } else if args.input.num_files() > 2 && args.input.segments.is_none() {
@@ -598,6 +570,17 @@ mod tests {
         Ok(())
     }
 
+    /// Writes `dir/manifest.txt` listing the (earlier) files of `dir`, sorted.
+    fn write_manifest(dir: &std::path::Path) -> Result<std::path::PathBuf> {
+        let mut paths = std::fs::read_dir(dir)?
+            .map(|e| Ok(e?.path().to_string_lossy().into_owned()))
+            .collect::<Result<Vec<_>>>()?;
+        paths.sort();
+        let manifest = dir.join("manifest.txt");
+        std::fs::write(&manifest, paths.join("\n"))?;
+        Ok(manifest)
+    }
+
     /// Counts `.cbq` files directly inside `dir`.
     fn count_cbq(dir: &std::path::Path) -> Result<usize> {
         Ok(std::fs::read_dir(dir)?
@@ -608,20 +591,16 @@ mod tests {
             .count())
     }
 
-    /// `--recursive --collate` without `-o` must refuse to auto-name a group of multiple files
+    /// `-M --collate` without `-o` must refuse to auto-name a group of multiple files
     /// (or file pairs), rather than naming the output after the first file.
     #[test]
-    fn test_recursive_collate_requires_output() -> Result<()> {
+    fn test_manifest_collate_requires_output() -> Result<()> {
         for paired in [false, true] {
             let dir = tempfile::tempdir()?;
             write_groups(dir.path(), paired, 2)?;
+            let manifest = write_manifest(dir.path())?;
 
-            let mut args = vec![
-                "encode",
-                dir.path().to_str().unwrap(),
-                "--recursive",
-                "--collate",
-            ];
+            let mut args = vec!["encode", "-M", manifest.to_str().unwrap(), "--collate"];
             if paired {
                 args.push("--paired");
             }
@@ -639,20 +618,21 @@ mod tests {
         Ok(())
     }
 
-    /// `--recursive --collate -o <path>` must honor the output path regardless of how many
+    /// `-M --collate -o <path>` must honor the output path regardless of how many
     /// files (or file pairs) are found.
     #[test]
-    fn test_recursive_collate_respects_output() -> Result<()> {
+    fn test_manifest_collate_respects_output() -> Result<()> {
         for (paired, num_groups) in iproduct!([false, true], [1, 2]) {
             let dir = tempfile::tempdir()?;
             write_groups(dir.path(), paired, num_groups)?;
+            let manifest = write_manifest(dir.path())?;
 
             let out_dir = tempfile::tempdir()?;
             let out_path = out_dir.path().join("collated.cbq");
             let mut args = vec![
                 "encode",
-                dir.path().to_str().unwrap(),
-                "--recursive",
+                "-M",
+                manifest.to_str().unwrap(),
                 "--collate",
                 "-o",
                 out_path.to_str().unwrap(),
@@ -677,18 +657,19 @@ mod tests {
         Ok(())
     }
 
-    /// Recursive mode used to force CBQ regardless of the `-o` extension.
+    /// Batch collation used to force CBQ regardless of the `-o` extension.
     #[test]
-    fn test_recursive_collate_respects_output_extension() -> Result<()> {
+    fn test_manifest_collate_respects_output_extension() -> Result<()> {
         let dir = tempfile::tempdir()?;
         write_groups(dir.path(), false, 2)?;
+        let manifest = write_manifest(dir.path())?;
 
         let out_dir = tempfile::tempdir()?;
         let out_path = out_dir.path().join("collated.vbq");
         let cmd = crate::cli::EncodeCommand::try_parse_from([
             "encode",
-            dir.path().to_str().unwrap(),
-            "--recursive",
+            "-M",
+            manifest.to_str().unwrap(),
             "--collate",
             "-o",
             out_path.to_str().unwrap(),

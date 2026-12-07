@@ -83,16 +83,7 @@ mod tests {
     }
 
     #[test]
-    fn test_recursive_requires_single_directory() {
-        let cmd = EncodeCommand::try_parse_from(["encode", "-r"]).unwrap();
-        assert!(cmd.input.as_directory().is_err());
-        let cmd = EncodeCommand::try_parse_from(["encode", "-r", "a", "b"]).unwrap();
-        assert!(cmd.input.as_directory().is_err());
-    }
-
-    #[test]
-    fn test_manifest_conflicts_with_recursive_and_inputs() {
-        assert!(EncodeCommand::try_parse_from(["encode", "-M", "m.txt", "-r"]).is_err());
+    fn test_manifest_conflicts_with_inputs() {
         assert!(EncodeCommand::try_parse_from(["encode", "-M", "m.txt", "a.fq"]).is_err());
     }
 

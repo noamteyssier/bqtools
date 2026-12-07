@@ -25,6 +25,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - **Breaking:** `decode`, `grep` and `sample` write FASTQ to stdout by default (FASTA for files without qualities) instead of TSV; use `-f t` for TSV
 - **Breaking:** `encode -A/--archive` is removed. The bq/vbq-only `--policy`, `--bitsize` and `--uncompressed` lose their short flags (`-p`, `-S`, `-u`) and are hidden from `--help`
 - **Breaking:** `split --basepath` is now `-o/--outdir`
+- **Breaking:** `encode -r/--recursive` and `--depth` are removed: list the files in a manifest instead, e.g. `encode -M <(find DIR -name '*.fq.gz')`
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - **Breaking:** `cat`, `revcomp`, `sample` and `split` write cbq (with default codec settings) whatever the input mode, unless `-o` ends in `.bq`/`.vbq`, which needs input of that mode. `split` always writes cbq. `cat` accepts inputs of mixed modes that have the same segment count, and keeps qualities, headers and flags only if every input stores them
@@ -39,6 +40,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 ### Dependencies
 
 - `binseq` 0.11 → 0.12
+- drop `walkdir`
 
 ## 0.6.1
 
