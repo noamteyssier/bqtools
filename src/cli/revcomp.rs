@@ -1,18 +1,19 @@
 use clap::Parser;
 
-use super::{InputBinseq, OutputBinseqInherited, SegmentSelect};
+use super::{InputBinseq, OutputBinseqRewrite, SegmentSelect};
 
 /// Reverse complement the sequences in a BINSEQ file.
 ///
-/// The output keeps the input's BINSEQ mode and encoding settings. Records are
-/// written as parallel batches complete, so output order is not preserved.
+/// The output is cbq (or the input's mode, with a matching `.bq`/`.vbq` `-o`).
+/// Records are written as parallel batches complete, so output order is not
+/// preserved.
 #[derive(Parser, Debug)]
 pub struct RevcompCommand {
     #[clap(flatten)]
     pub input: InputBinseq,
 
     #[clap(flatten)]
-    pub output: OutputBinseqInherited,
+    pub output: OutputBinseqRewrite,
 
     /// Which segment(s) to reverse complement: `all`, or a list like `1`, `2,I1`
     ///

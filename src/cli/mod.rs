@@ -25,7 +25,7 @@ pub use grep::{GrepCommand, PatternFileArgs};
 pub use info::InfoCommand;
 pub use input::{InputBinseq, InputFile, MultiInputBinseq};
 pub use output::{
-    BinseqConfig, BinseqMode, OutputBinseq, OutputBinseqInherited, OutputFile, SegRef,
+    output_mode, BinseqConfig, BinseqMode, OutputBinseq, OutputBinseqRewrite, OutputFile, SegRef,
     SegmentSelect,
 };
 pub use pipe::PipeCommand;

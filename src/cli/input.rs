@@ -304,7 +304,7 @@ impl InputBinseq {
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "INPUT FILE OPTIONS")]
 pub struct MultiInputBinseq {
-    /// Input BINSEQ files; all must share the same mode and file header
+    /// Input BINSEQ files, with the same number of segments per record
     #[clap(num_args = 1..)]
     pub input: Vec<String>,
 }

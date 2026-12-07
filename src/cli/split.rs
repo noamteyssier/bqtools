@@ -7,7 +7,7 @@ use super::{InputBinseq, PatternFileArgs};
 /// Split a BINSEQ file into one output per pattern alias
 ///
 /// Each record is written to the file of the single alias it matches, named
-/// `<basepath>/<alias>.<ext>` in the input's BINSEQ mode. The alias is the FASTA
+/// `<basepath>/<alias>.cbq`. The alias is the FASTA
 /// header or TSV alias of the pattern, or the pattern itself; patterns sharing
 /// an alias share a file. Records matching no alias, or more than one, go to
 /// the unmatched file.
@@ -40,7 +40,7 @@ pub struct SplitOptions {
     #[clap(long)]
     pub skip_unmatched: bool,
 
-    /// File stem of the unmatched output (`<basepath>/<name>.<ext>`)
+    /// File stem of the unmatched output (`<basepath>/<name>.cbq`)
     #[clap(long, default_value = "unmatched")]
     pub unmatched_basename: String,
 

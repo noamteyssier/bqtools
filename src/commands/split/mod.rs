@@ -5,7 +5,7 @@ use anyhow::Result;
 use splitter::{SplitProcessor, Splitter};
 
 use crate::{
-    cli::SplitCommand,
+    cli::{BinseqMode, SplitCommand},
     commands::{
         grep::{Engine, PatternSets},
         utils::{builder_from_reader, segment_labels},
@@ -62,7 +62,7 @@ pub fn run(args: &SplitCommand) -> Result<()> {
     let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
     let splitter = build_splitter(args, &segment_labels(&reader))?;
-    let builder = builder_from_reader(&reader, args.input.path())?;
+    let builder = builder_from_reader(&reader, args.input.path(), BinseqMode::Cbq)?;
     std::fs::create_dir_all(&args.split.basepath)?;
     let mut proc = SplitProcessor::new(splitter, &builder, args)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;
@@ -158,7 +158,7 @@ mod tests {
                 "--quiet",
             ])?; // keep empty files so everything is counted
 
-            let total = count_all_in_dir(out_dir.path(), mode.extension())?;
+            let total = count_all_in_dir(out_dir.path(), BinseqMode::Cbq.extension())?;
             assert_eq!(
                 total, DEFAULT_NUM_RECORDS,
                 "split total count wrong for {mode:?}"

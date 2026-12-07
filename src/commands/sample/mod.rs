@@ -1,4 +1,4 @@
-use crate::cli::{BinseqMode, OutputBinseqInherited, SampleCommand};
+use crate::cli::{output_mode, BinseqMode, SampleCommand};
 use anyhow::Result;
 use binseq::BinseqRecord;
 use std::io::Write;
@@ -49,19 +49,15 @@ fn make_sample(args: &SampleCommand, range: std::ops::Range<usize>) -> Option<Sa
 
 fn run_binseq(args: &SampleCommand) -> Result<()> {
     let reader = args.input.reader()?;
-    let out = OutputBinseqInherited {
-        output: args.output.output.clone(),
-        pipe: false,
-        threads: args.output.threads,
-    };
-    let writer = builder_from_reader(&reader, args.input.path())?
-        .build(out.as_writer(args.input.mode()?)?)?;
+    let path = args.output.output.as_deref();
+    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path))?
+        .build(super::match_output(path)?)?;
     let range = args.input.range(reader.num_records()?)?;
     let mut proc = Sampler {
         inner: Encoder::new(writer)?,
         sample: make_sample(args, range.clone()).expect("fraction or num is required"),
     };
-    reader.process_parallel_range(proc.clone(), out.threads(), range)?;
+    reader.process_parallel_range(proc.clone(), args.output.threads(), range)?;
     proc.inner.finish()?;
     Ok(())
 }

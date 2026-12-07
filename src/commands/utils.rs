@@ -57,33 +57,39 @@ pub fn warn_deprecated_write(mode: BinseqMode) {
     }
 }
 
-/// Builds a writer with the record layout of the input at `path` (read by `reader`).
+/// Builds a `mode` writer with the record layout of the input at `path` (read by `reader`).
 ///
-/// CBQ outputs keep the input's attributes and block size but use the default codec
-/// settings rather than the input's, settled once from the start of the input.
-pub fn builder_from_reader(reader: &BinseqReader, path: &str) -> Result<BinseqWriterBuilder> {
-    Ok(match reader {
-        // BQ and VBQ writing is deprecated in binseq 0.12 but BQ/VBQ-in, -out stays supported
-        #[allow(deprecated)]
-        BinseqReader::Bq(r) => {
-            warn_deprecated_write(BinseqMode::Bq);
-            BinseqWriterBuilder::from_bq_header(r.header())
-        }
-        #[allow(deprecated)]
-        BinseqReader::Vbq(r) => {
-            warn_deprecated_write(BinseqMode::Vbq);
-            BinseqWriterBuilder::from_vbq_header(r.header())
-        }
-        BinseqReader::Cbq(r) => {
-            settle_codecs(cbq_builder(&r.header()), |w| sample_binseq(path, w))?
-        }
+/// CBQ output works from any input and uses the default codec settings, settled once from
+/// the start of the input. BQ and VBQ writing is deprecated, so those need an input of
+/// the same mode, whose settings they keep.
+pub fn builder_from_reader(
+    reader: &BinseqReader,
+    path: &str,
+    mode: BinseqMode,
+) -> Result<BinseqWriterBuilder> {
+    warn_deprecated_write(mode);
+    Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed
-        BinseqReader::CbqStream(_) => {
+        (BinseqReader::CbqStream(_), _) => {
             anyhow::bail!("writing BINSEQ output needs a file input, not a stream")
         }
-        _ => unimplemented!("Unrecognized reader type"),
+        #[allow(deprecated)]
+        (BinseqReader::Bq(r), BinseqMode::Bq) => BinseqWriterBuilder::from_bq_header(r.header()),
+        #[allow(deprecated)]
+        (BinseqReader::Vbq(r), BinseqMode::Vbq) => BinseqWriterBuilder::from_vbq_header(r.header()),
+        (_, BinseqMode::Cbq) => settle_from_file(cbq_builder(reader, record_fields(reader)), path)?,
+        (_, mode) => anyhow::bail!(
+            "writing {} needs {} input; write CBQ instead (e.g. `-o out.cbq`)",
+            mode.name(),
+            mode.name()
+        ),
     })
+}
+
+/// Fixes the CBQ codecs of `builder` from the first records of the BINSEQ file at `path`.
+pub fn settle_from_file(builder: BinseqWriterBuilder, path: &str) -> Result<BinseqWriterBuilder> {
+    settle_codecs(builder, |w| sample_binseq(path, w))
 }
 
 /// Runs `proc` over `range` of `reader`; `0..usize::MAX` reads a whole stream.
@@ -102,14 +108,36 @@ pub fn process<P: binseq::ParallelProcessor>(
     Ok(())
 }
 
-/// A CBQ builder for the record layout of `header`, with default codec settings.
-pub fn cbq_builder(header: &cbq::FileHeader) -> BinseqWriterBuilder {
-    BinseqWriterBuilder::new(Format::Cbq)
-        .segments(header.num_segments() as u8)
-        .quality(header.has_qualities())
-        .headers(header.has_headers())
-        .flags(header.has_flags())
-        .block_size(header.block_size as usize)
+/// Whether the records of `reader` store `[qualities, headers, flags]`.
+pub fn record_fields(reader: &BinseqReader) -> [bool; 3] {
+    let cbq = |h: &cbq::FileHeader| [h.has_qualities(), h.has_headers(), h.has_flags()];
+    match reader {
+        BinseqReader::Bq(r) => [false, false, r.header().flags],
+        BinseqReader::Vbq(r) => {
+            let h = r.header();
+            [h.qual, h.headers, h.flags]
+        }
+        BinseqReader::Cbq(r) => cbq(&r.header()),
+        BinseqReader::CbqStream(r) => cbq(r.header()),
+        _ => unimplemented!("Unrecognized reader type"),
+    }
+}
+
+/// A CBQ builder for `reader`'s segment count (and block size, for CBQ input) storing
+/// `[qualities, headers, flags]`, with default codec settings.
+pub fn cbq_builder(
+    reader: &BinseqReader,
+    [quality, headers, flags]: [bool; 3],
+) -> BinseqWriterBuilder {
+    let builder = BinseqWriterBuilder::new(Format::Cbq)
+        .segments(reader.num_segments() as u8)
+        .quality(quality)
+        .headers(headers)
+        .flags(flags);
+    match reader {
+        BinseqReader::Cbq(r) => builder.block_size(r.header().block_size as usize),
+        _ => builder,
+    }
 }
 
 /// Records read ahead to decide CBQ codecs.

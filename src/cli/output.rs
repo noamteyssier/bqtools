@@ -314,18 +314,18 @@ impl OutputBinseq {
     }
 }
 
-/// BINSEQ output for commands that copy the input file's mode and encoding settings.
+/// BINSEQ output for commands that rewrite BINSEQ input (`cat`, `revcomp`).
 #[derive(Parser, Debug, Clone)]
 #[clap(next_help_heading = "OUTPUT BINSEQ OPTIONS")]
-pub struct OutputBinseqInherited {
-    /// Output binseq file
+pub struct OutputBinseqRewrite {
+    /// Output BINSEQ file
     ///
-    /// The output keeps the input's BINSEQ mode and settings, so a `.bq/.vbq/.cbq`
-    /// extension must match the input. To output to stdout, use the `--pipe` flag.
+    /// Written as cbq unless the extension is `.bq` or `.vbq` (deprecated), which
+    /// need input of that mode. To output to stdout, use the `--pipe` flag.
     #[clap(short = 'o', long)]
     pub output: Option<String>,
 
-    /// Pipe the output to stdout
+    /// Pipe the output (cbq) to stdout
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
 
@@ -333,18 +333,14 @@ pub struct OutputBinseqInherited {
     #[clap(short = 'T', long, default_value = "0")]
     pub threads: usize,
 }
-impl OutputBinseqInherited {
-    /// Opens the output, refusing a known BINSEQ extension that disagrees with `mode`.
-    pub fn as_writer(&self, mode: BinseqMode) -> Result<Box<dyn Write + Send>> {
-        if let Some(path) = self.output.as_deref() {
-            if let Ok(ext_mode) = BinseqMode::determine(path) {
-                if ext_mode != mode {
-                    bail!(
-                        "Output extension implies {ext_mode:?} but input is {mode:?}; the output always keeps the input's BINSEQ mode"
-                    );
-                }
-            }
-        }
+impl OutputBinseqRewrite {
+    /// The mode named by the output extension, else cbq.
+    pub fn mode(&self) -> BinseqMode {
+        output_mode(self.output.as_deref())
+    }
+
+    /// Opens the output, refusing to write binary data to stdout without `--pipe`.
+    pub fn as_writer(&self) -> Result<Box<dyn Write + Send>> {
         if self.output.is_none() && !self.pipe {
             bail!(
                 "Refusing to write binary BINSEQ data to stdout. Provide an output path with `-o/--output`, or pass `--pipe` to write to stdout explicitly."
@@ -356,6 +352,12 @@ impl OutputBinseqInherited {
     pub fn threads(&self) -> usize {
         clamp_threads(self.threads)
     }
+}
+
+/// The BINSEQ mode named by `path`'s extension, else cbq.
+pub fn output_mode(path: Option<&str>) -> BinseqMode {
+    path.and_then(|p| BinseqMode::determine(p).ok())
+        .unwrap_or_default()
 }
 
 #[derive(Parser, Debug, Clone, Copy)]
@@ -586,6 +588,14 @@ impl BinseqMode {
             bail!("Could not determine BINSEQ output mode from path: {path}")
         }
     }
+    /// Upper-case name, e.g. `CBQ`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Bq => "BQ",
+            Self::Vbq => "VBQ",
+            Self::Cbq => "CBQ",
+        }
+    }
     pub fn extension(&self) -> &str {
         match self {
             Self::Bq => ".bq",
@@ -663,7 +673,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
 mod tests {
     use clap::Parser;
 
-    use super::{BinseqMode, OutputBinseq, OutputBinseqInherited, OutputFile};
+    use super::{BinseqMode, OutputBinseq, OutputBinseqRewrite, OutputFile};
     use crate::commands::CompressionType;
 
     fn compress_for(flags: &[&str]) -> CompressionType {
@@ -706,8 +716,18 @@ mod tests {
     /// refused rather than silently dumping binary into the terminal.
     #[test]
     fn test_as_writer_rejects_bare_stdout() {
-        let args = OutputBinseqInherited::try_parse_from(["output"]).unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_err());
+        let args = OutputBinseqRewrite::try_parse_from(["output"]).unwrap();
+        assert!(args.as_writer().is_err());
+        let args = OutputBinseqRewrite::try_parse_from(["output", "--pipe"]).unwrap();
+        assert!(args.as_writer().is_ok());
+    }
+
+    #[test]
+    fn test_rewrite_mode_defaults_to_cbq() {
+        let mode = |argv: &[&str]| OutputBinseqRewrite::try_parse_from(argv).unwrap().mode();
+        assert_eq!(mode(&["output", "--pipe"]), BinseqMode::Cbq);
+        assert_eq!(mode(&["output", "-o", "x.out"]), BinseqMode::Cbq);
+        assert_eq!(mode(&["output", "-o", "x.vbq"]), BinseqMode::Vbq);
     }
 
     #[test]
@@ -719,30 +739,5 @@ mod tests {
     fn test_bitsize_rejects_invalid_values() {
         assert!(OutputBinseq::try_parse_from(["output", "-S", "3"]).is_err());
         assert!(OutputBinseq::try_parse_from(["output", "-S", "4"]).is_ok());
-    }
-
-    #[test]
-    fn test_as_writer_allows_explicit_pipe() {
-        let args = OutputBinseqInherited::try_parse_from(["output", "--pipe"]).unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_ok());
-    }
-
-    #[test]
-    fn test_as_writer_allows_output_path() {
-        let tmp = tempfile::NamedTempFile::new().unwrap();
-        let args =
-            OutputBinseqInherited::try_parse_from(["output", "-o", tmp.path().to_str().unwrap()])
-                .unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_ok());
-    }
-
-    #[test]
-    fn test_inherited_rejects_mismatched_extension() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("out.bq");
-        let args = OutputBinseqInherited::try_parse_from(["output", "-o", path.to_str().unwrap()])
-            .unwrap();
-        assert!(args.as_writer(BinseqMode::Cbq).is_err());
-        assert!(args.as_writer(BinseqMode::Bq).is_ok());
     }
 }
