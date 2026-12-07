@@ -54,7 +54,7 @@ bqtools verify sample.cbq -s 1
 ```
 
 !!! note
-    Encoding bq/vbq replaces `N` with a random base by default, so two encodes of the same input differ. Encode with `-p a` for a deterministic result. bq never stores headers.
+    Encoding bq/vbq replaces `N` with a random base by default, so two encodes of the same input differ. Encode with `--policy a` for a deterministic result. bq never stores headers.
 
 !!! warning
     The checksum (`xxh3-64`) catches corruption and reordering, not deliberate tampering.

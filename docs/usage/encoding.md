@@ -84,13 +84,7 @@ bqtools encode reads.fastq -o reads.cbq -H
 
 # drop quality scores
 bqtools encode reads.fastq -o reads.cbq -Q
-
-# genomes and long references: 4-bit vbq that keeps Ns and headers
-bqtools encode genome.fa -o genome.vbq -A
 ```
-
-!!! note
-    [`-A`](../commands/encode.md#encode--archive) does not change the variant. Pair it with a `.vbq` output or `-m vbq`.
 
 !!! tip
     Genomes have few, long records. A small [`-b`](../commands/encode.md#encode--batch-size) (e.g. `-b 2`) spreads them across threads.
