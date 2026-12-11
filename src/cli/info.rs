@@ -20,6 +20,10 @@ pub struct InfoOpts {
     /// What to print for each input
     #[clap(long, value_enum, default_value = "summary")]
     pub view: InfoView,
+
+    /// Number of threads for scanning cbq block headers (0 = all CPUs)
+    #[clap(short = 'T', long, default_value_t = 0)]
+    pub threads: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]

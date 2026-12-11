@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use anyhow::{bail, Result};
 use binseq::{
@@ -156,7 +156,7 @@ struct CbqInfo {
     index: cbq::Index,
 }
 
-#[derive(Serialize, Default)]
+#[derive(Serialize)]
 struct ColumnStats {
     attribute: &'static str,
     /// Number of blocks per codec label, e.g. `zstd(3)` or `phrase`
@@ -168,19 +168,110 @@ struct ColumnStats {
     fraction_of_file: f64,
 }
 
-/// Codec of `col` as shown to users; zstd columns carry their level.
-fn codec_label(col: &cbq::Column, block_version: u8, v1_level: Option<i32>) -> String {
-    match col.codec() {
-        Ok(cbq::Codec::Zstd) => {
-            let level = if block_version == 1 {
-                v1_level.unwrap_or_default()
-            } else {
-                col.codec_param()
-            };
-            format!("zstd({level})")
-        }
+/// A column's codec (or unknown id) and, for zstd, its level.
+type CodecKey = (std::result::Result<cbq::Codec, u8>, i32);
+
+fn codec_key(col: &cbq::Column, block_version: u8, v1_level: Option<i32>) -> CodecKey {
+    let level = match col.codec() {
+        Ok(cbq::Codec::Zstd) if block_version == 1 => v1_level.unwrap_or_default(),
+        Ok(cbq::Codec::Zstd) => col.codec_param(),
+        _ => 0,
+    };
+    (col.codec(), level)
+}
+
+/// Codec as shown to users; zstd columns carry their level.
+fn codec_label((codec, level): CodecKey) -> String {
+    match codec {
+        Ok(cbq::Codec::Zstd) => format!("zstd({level})"),
         Ok(codec) => codec.to_string(),
         Err(id) => format!("codec#{id}"),
+    }
+}
+
+/// Column totals over a share of the blocks; merged across threads.
+#[derive(Default)]
+struct ColumnScan {
+    codecs: HashMap<CodecKey, usize>,
+    stored_bytes: u64,
+    raw_bytes: Option<u64>,
+}
+
+#[derive(Default)]
+struct BlockScan {
+    columns: Vec<ColumnScan>,
+    data_bytes: u64,
+    other_bytes: u64,
+    unknown_attributes: BTreeSet<u8>,
+}
+impl BlockScan {
+    /// Sums the headers of `blocks`.
+    fn run(reader: &cbq::MmapReader, blocks: std::ops::Range<usize>) -> Result<Self> {
+        let v1_level = reader.header().v1_compression_level();
+        let mut scan = Self {
+            columns: (0..cbq::Attribute::ALL.len())
+                .map(|_| ColumnScan {
+                    raw_bytes: Some(0),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        for i in blocks {
+            let block = reader.block_header(i)?;
+            let mut column_bytes = 0;
+            for (attribute, col) in block.columns() {
+                let s = &mut scan.columns[attribute as usize];
+                *s.codecs
+                    .entry(codec_key(col, block.version(), v1_level))
+                    .or_default() += 1;
+                s.stored_bytes += col.z_len;
+                s.raw_bytes = s
+                    .raw_bytes
+                    .zip(raw_len(block.version(), attribute, col))
+                    .map(|(sum, n)| sum + n);
+                column_bytes += col.z_len;
+            }
+            scan.data_bytes += block.block_len() as u64;
+            scan.other_bytes += block.block_len() as u64 - column_bytes;
+            scan.unknown_attributes.extend(block.unknown_attributes());
+        }
+        Ok(scan)
+    }
+
+    /// Scans every block, split into contiguous shares across `threads` clones of `reader`.
+    fn run_parallel(reader: &cbq::MmapReader, threads: usize) -> Result<Self> {
+        // header-only reads: readahead would pull in the block data between headers
+        reader.advise_random()?;
+        let n = reader.num_blocks();
+        let share = n.div_ceil(threads.max(1)).max(1);
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..n)
+                .step_by(share)
+                .map(|start| {
+                    let reader = reader.clone();
+                    scope.spawn(move || Self::run(&reader, start..(start + share).min(n)))
+                })
+                .collect();
+            let mut total = Self::run(reader, 0..0)?;
+            for h in handles {
+                total.merge(h.join().expect("header scan thread panicked")?);
+            }
+            Ok(total)
+        })
+    }
+
+    fn merge(&mut self, other: Self) {
+        for (a, b) in self.columns.iter_mut().zip(other.columns) {
+            for (key, count) in b.codecs {
+                *a.codecs.entry(key).or_default() += count;
+            }
+            a.stored_bytes += b.stored_bytes;
+            a.raw_bytes = a.raw_bytes.zip(b.raw_bytes).map(|(x, y)| x + y);
+        }
+        self.data_bytes += other.data_bytes;
+        self.other_bytes += other.other_bytes;
+        self.unknown_attributes.extend(other.unknown_attributes);
     }
 }
 
@@ -194,44 +285,36 @@ fn ratio(raw: u64, stored: u64) -> Option<f64> {
 }
 
 impl CbqInfo {
-    fn new(path: String, reader: &cbq::MmapReader, num_records: usize) -> Result<Self> {
+    fn new(
+        path: String,
+        reader: &cbq::MmapReader,
+        num_records: usize,
+        threads: usize,
+    ) -> Result<Self> {
         let header = reader.header();
         let index = reader.index().to_owned();
         let file_size = std::fs::metadata(&path)?.len();
 
-        let mut stats: Vec<ColumnStats> = cbq::Attribute::ALL
+        let scan = BlockScan::run_parallel(reader, threads)?;
+        let stats: Vec<ColumnStats> = cbq::Attribute::ALL
             .iter()
-            .map(|a| ColumnStats {
+            .zip(scan.columns)
+            .filter(|(_, c)| !c.codecs.is_empty())
+            .map(|(a, c)| ColumnStats {
                 attribute: a.name(),
-                raw_bytes: Some(0),
-                ..Default::default()
+                codecs: c
+                    .codecs
+                    .into_iter()
+                    .map(|(key, n)| (codec_label(key), n))
+                    .collect(),
+                stored_bytes: c.stored_bytes,
+                raw_bytes: c.raw_bytes,
+                ratio: c.raw_bytes.and_then(|raw| ratio(raw, c.stored_bytes)),
+                fraction_of_file: c.stored_bytes as f64 / file_size as f64,
             })
             .collect();
-        let (mut data_bytes, mut other_bytes) = (0u64, 0u64);
-        let mut unknown_attributes = BTreeSet::new();
-        for block in reader.iter_block_headers() {
-            let block = block?;
-            let mut column_bytes = 0;
-            for (attribute, col) in block.columns() {
-                let s = &mut stats[attribute as usize];
-                let label = codec_label(col, block.version(), header.v1_compression_level());
-                *s.codecs.entry(label).or_default() += 1;
-                s.stored_bytes += col.z_len;
-                s.raw_bytes = s
-                    .raw_bytes
-                    .zip(raw_len(block.version(), attribute, col))
-                    .map(|(sum, n)| sum + n);
-                column_bytes += col.z_len;
-            }
-            data_bytes += block.block_len() as u64;
-            other_bytes += block.block_len() as u64 - column_bytes;
-            unknown_attributes.extend(block.unknown_attributes());
-        }
-        stats.retain(|s| !s.codecs.is_empty());
-        for s in &mut stats {
-            s.ratio = s.raw_bytes.and_then(|raw| ratio(raw, s.stored_bytes));
-            s.fraction_of_file = s.stored_bytes as f64 / file_size as f64;
-        }
+        let (data_bytes, other_bytes) = (scan.data_bytes, scan.other_bytes);
+        let unknown_attributes = scan.unknown_attributes;
         Ok(Self {
             path,
             format: "CBQ",
@@ -361,6 +444,7 @@ fn codec_summary(codecs: &BTreeMap<String, usize>) -> String {
 
 /// One table per block: its columns with codec, sizes and ratio.
 fn print_block_headers(reader: &cbq::MmapReader) -> Result<()> {
+    reader.advise_random()?;
     let v1_level = reader.header().v1_compression_level();
     for (i, block) in reader.iter_block_headers().enumerate() {
         let block = block?;
@@ -377,7 +461,7 @@ fn print_block_headers(reader: &cbq::MmapReader) -> Result<()> {
             println!(
                 "  {:<10} {:<10} {:>12} {:>12} {:>8}",
                 attribute.name(),
-                codec_label(col, block.version(), v1_level),
+                codec_label(codec_key(col, block.version(), v1_level)),
                 col.z_len,
                 raw.map_or("n/a".into(), |r| r.to_string()),
                 raw.and_then(|r| ratio(r, col.z_len))
@@ -399,7 +483,7 @@ enum BinseqInfo {
     Cbq(CbqInfo),
 }
 impl BinseqInfo {
-    pub fn from_path(path: &str) -> Result<Self> {
+    pub fn from_path(path: &str, threads: usize) -> Result<Self> {
         let reader = BinseqReader::new(path)?;
         let num_records = reader.num_records()?.unwrap_or_default(); // files always know it
         match reader {
@@ -417,6 +501,7 @@ impl BinseqInfo {
                 path.to_string(),
                 &cbq_reader,
                 num_records,
+                threads,
             )?)),
             _ => unimplemented!("Unrecognized reader type"),
         }
@@ -531,10 +616,11 @@ pub fn run(args: &InfoCommand) -> Result<()> {
     }
 
     // all other cases
+    let threads = crate::cli::clamp_threads(args.opts.threads);
     let all_info: Vec<BinseqInfo> = args
         .input
         .iter()
-        .filter_map(|path| match BinseqInfo::from_path(path.as_str()) {
+        .filter_map(|path| match BinseqInfo::from_path(path.as_str(), threads) {
             Ok(info) => Some(info),
             Err(e) => {
                 warn!("Unable to read path: {path} - {e}");
@@ -585,7 +671,7 @@ mod tests {
             let bq_tmp = NamedTempFile::with_suffix(mode.extension())?;
             encode(in_tmp.path(), bq_tmp.path())?;
 
-            let info = super::BinseqInfo::from_path(bq_tmp.path().to_str().unwrap())?;
+            let info = super::BinseqInfo::from_path(bq_tmp.path().to_str().unwrap(), 2)?;
             let info_count = match &info {
                 super::BinseqInfo::Bq(b) => b.num_records,
                 super::BinseqInfo::Vbq(v) => v.num_records,
@@ -607,7 +693,7 @@ mod tests {
         argv.extend_from_slice(flags);
         argv.extend_from_slice(&["-o", out.path().to_str().unwrap()]);
         crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from(argv)?)?;
-        match super::BinseqInfo::from_path(out.path().to_str().unwrap())? {
+        match super::BinseqInfo::from_path(out.path().to_str().unwrap(), 2)? {
             super::BinseqInfo::Cbq(info) => Ok(info),
             _ => unreachable!(),
         }
@@ -655,7 +741,20 @@ mod tests {
         assert_eq!(codecs(&info, "headers"), ["name_tok"]);
         assert_eq!(codecs(&info, "quality"), ["zstd(3)"]);
 
-        let info = cbq_info(&[&base[..], &["--quality-codec", "phrase", "-l", "5"]].concat())?;
+        let info = cbq_info(
+            &[
+                &base[..],
+                &[
+                    "--quality-codec",
+                    "phrase",
+                    "--header-codec",
+                    "zstd",
+                    "-l",
+                    "5",
+                ],
+            ]
+            .concat(),
+        )?;
         assert_eq!(codecs(&info, "quality"), ["phrase"]);
         assert_eq!(codecs(&info, "headers"), ["zstd(5)"]);
 
