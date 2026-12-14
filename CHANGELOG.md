@@ -16,6 +16,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `cat`, `sample`, `split` and `revcomp` keep the input's cbq metadata; `cat` keeps the entries every input stores with the same value and warns about the rest
 - `cat`, `sample`, `split` and `revcomp` take `--meta KEY=VALUE` (repeatable, cbq output) to set an entry on the output, replacing the input's value for that key
 - `info --view meta` prints the cbq metadata entries, one `KEY=VALUE` per line (`<path>\tKEY=VALUE` with several inputs)
+- per-record tags in cbq files (binseq 0.12) are kept by `cat`, `sample`, `split` and `revcomp`, and `info` lists their codecs and sizes. `verify` includes them in the checksum (`--skip-tags` to leave them out); checksums of files without tags are unchanged. `encode` does not yet store the tags of SAM/BAM/CRAM input, and FASTQ/FASTA/TSV output drops them
 - `info` scans cbq block headers on all CPUs (`-T` to limit) with readahead off: several times faster on large files
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 - `grep -e/--pattern SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-e 1:ACGT`, `-e I1:ACGT`, `-e 1,3:ACGT`)

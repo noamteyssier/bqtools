@@ -107,7 +107,7 @@ impl<W: Write + Send> ParallelProcessor for RevCompProcessor<W> {
                 .header(record.seg_header(i))
         };
         let pushed = with_segments(oriented.len(), seg, record.flag(), |rec| {
-            self.t_writer.push(rec)
+            self.t_writer.push(rec.tags(record.tags().as_bytes()))
         })?;
         if pushed {
             self.t_count += 1;

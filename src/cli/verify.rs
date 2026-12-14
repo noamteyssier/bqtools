@@ -57,10 +57,14 @@ pub struct VerifyOptions {
     pub skip_headers: bool,
 
     /// Exclude the per-record flag from the checksum (no effect on files without flags)
-    ///
-    /// At least one of sequence, quality, headers, or flags must remain included.
     #[clap(long)]
     pub skip_flags: bool,
+
+    /// Exclude the per-record tags from the checksum (no effect on files without tags)
+    ///
+    /// At least one of sequence, quality, headers, flags, or tags must remain included.
+    #[clap(long)]
+    pub skip_tags: bool,
 
     /// Which segment(s) to include in the checksum: `all`, or a list like `1`, `2,I1`
     ///

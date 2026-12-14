@@ -14,6 +14,12 @@ pub struct FieldMask {
     pub qual: bool,
     pub headers: bool,
     pub flags: bool,
+    pub tags: bool,
+}
+impl FieldMask {
+    pub fn any(self) -> bool {
+        self.seq || self.qual || self.headers || self.flags || self.tags
+    }
 }
 
 /// Writes a length-prefixed byte field into the hasher.
@@ -63,6 +69,11 @@ fn hash_record<R: BinseqRecord>(record: &R, fields: FieldMask, mask: &[bool]) ->
         if let Some(value) = record.flag() {
             hasher.write(&value.to_le_bytes());
         }
+    }
+    // untagged records hash as they did before tags existed
+    let tags = record.tags();
+    if fields.tags && !tags.as_bytes().is_empty() {
+        write_field(&mut hasher, tags.as_bytes());
     }
 
     hasher.finish()
@@ -178,6 +189,7 @@ mod tests {
         qual: true,
         headers: true,
         flags: true,
+        tags: true,
     };
 
     /// Records every byte handed to it via `Hasher::write`, so tests can pin
@@ -244,6 +256,7 @@ mod tests {
             qual: false,
             headers: true,
             flags: false,
+            tags: false,
         };
         assert_ne!(
             hash_record(&a, fields, &[true]),
@@ -264,6 +277,7 @@ mod tests {
             qual: false,
             headers: false,
             flags: true,
+            tags: false,
         };
         let no_flags = FieldMask {
             flags: false,
