@@ -257,6 +257,9 @@ pub fn with_slices<'a, T>(
 /// Metadata key naming a file's segments, comma-separated in order (e.g. `R1,R2,I1`).
 pub const SEGMENTS_KEY: &str = "segments";
 
+/// Metadata key of the `@RG`, `@PG` and `@CO` lines of a SAM header, newline-separated.
+pub const SAM_HEADER_KEY: &str = "sam_header";
+
 /// Names of the segments of `reader`'s records, for output file names: the
 /// [`SEGMENTS_KEY`] metadata entry when it is valid, else `R1`..`RN`.
 pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {

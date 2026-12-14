@@ -1,6 +1,7 @@
 //! Encodes SAM/BAM/CRAM records with their tags.
 
 use std::{
+    borrow::Cow,
     collections::BTreeSet,
     io::Write,
     sync::{Arc, Mutex},
@@ -33,6 +34,19 @@ fn aux_bytes(rec: &bam::Record) -> &[u8] {
     let start =
         usize::from(core.l_qname) + 4 * core.n_cigar as usize + seq_len.div_ceil(2) + seq_len;
     &data[start..]
+}
+
+/// The `@RG`, `@PG` and `@CO` lines of a SAM header. The rest (`@HD`, `@SQ`) describes the
+/// sort order and alignments, which cbq does not store.
+pub fn header_lines(header: &[u8]) -> String {
+    let text = String::from_utf8_lossy(header);
+    if matches!(text, Cow::Owned(_)) {
+        warn!("The SAM header is not valid UTF-8; storing it with replacement characters");
+    }
+    text.lines()
+        .filter(|l| ["@RG\t", "@PG\t", "@CO\t"].iter().any(|k| l.starts_with(k)))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Appends to `dst` (the first mate's tags) the tags of `mate` it does not have, and adds

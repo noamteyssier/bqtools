@@ -195,6 +195,46 @@ mod encode {
         assert_eq!(read_tags(&out).len(), 5000);
     }
 
+    fn sam_header(path: &str) -> Option<String> {
+        let reader = BinseqReader::new(path).unwrap();
+        let header = reader.metadata()?.get("sam_header");
+        header.map(str::to_string)
+    }
+
+    #[test]
+    fn keeps_the_header() {
+        const RG1: &str = "@RG\tID:1\tSM:a";
+        const PG: &str = "@PG\tID:x\tPN:x";
+        const CO: &str = "@CO\tID:1 twice";
+        let with = |header: &[&str], ext: &str, extra: &[&str]| {
+            let sam = header.join("\n") + "\n" + &line("r", 0, "RG:Z:1");
+            encode(&sam, ext, extra).unwrap()
+        };
+        let a = [RG1, PG, CO, CO];
+        let (dir, a_cbq) = with(&a, ".cbq", &[]);
+        // `@SQ` is left out
+        assert_eq!(sam_header(&a_cbq).unwrap(), a.join("\n"));
+        let view = bqtools(&["info", "--view", "meta", &a_cbq]).unwrap();
+        assert_eq!(view, format!("sam_header={}\n", a.join("\\n")));
+
+        let (_dir, out) = with(&a, ".cbq", &["--skip-tags"]);
+        assert_eq!(sam_header(&out), None);
+        let (_dir, out) = with(&a, ".cbq", &["--meta", "sam_header=mine"]);
+        assert_eq!(sam_header(&out).unwrap(), "mine");
+        let (_dir, out) = with(&a, ".vbq", &[]); // cannot store metadata
+        assert_eq!(sam_header(&out), None);
+        let (_dir, none) = encode(&line("r", 0, ""), ".cbq", &[]).unwrap();
+        assert_eq!(sam_header(&none), None);
+
+        // cat merges: an ID both inputs define keeps the first's line
+        let b = ["@RG\tID:2\tSM:b", "@PG\tID:x\tPN:other", CO, "@CO\tb"];
+        let (_dir, b_cbq) = with(&b, ".cbq", &[]);
+        let out = dir.path().join("cat.cbq").to_str().unwrap().to_string();
+        bqtools(&["cat", &none, &a_cbq, &b_cbq, "-o", &out]).unwrap();
+        let merged = [RG1, PG, CO, CO, b[0], b[3]].join("\n");
+        assert_eq!(sam_header(&out).unwrap(), merged);
+    }
+
     #[test]
     fn merges_the_tags_of_mates() {
         let sam = line("p", 65, "CB:Z:AA\tNM:i:1")

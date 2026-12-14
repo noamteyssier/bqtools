@@ -363,7 +363,10 @@ impl CbqInfo {
         if !self.metadata.is_empty() {
             section("           Metadata            ");
             for (key, value) in &self.metadata {
-                println!("{key:<20}: {value}");
+                match value.lines().count() {
+                    0 | 1 => println!("{key:<20}: {value}"),
+                    n => println!("{key:<20}: {n} lines (`--view json` has the text)"),
+                }
             }
         }
         section("          Compression          ");
@@ -604,7 +607,7 @@ pub fn run(args: &InfoCommand) -> Result<()> {
                     if prefix {
                         print!("{path}\t");
                     }
-                    println!("{key}={value}");
+                    println!("{key}={}", value.replace('\n', "\\n"));
                 }
             }
             num_ok += 1;
