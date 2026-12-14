@@ -20,6 +20,8 @@ use crate::{
 };
 
 mod encode;
+#[cfg(feature = "htslib")]
+mod htslib;
 pub mod processor;
 pub mod utils;
 

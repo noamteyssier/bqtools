@@ -196,7 +196,7 @@ pub fn encode_htslib(
     config: &BinseqConfig,
     paired: bool,
 ) -> Result<(usize, usize)> {
-    use super::utils::get_sequence_len_htslib;
+    use super::{htslib::HtslibEncoder, utils::get_sequence_len_htslib};
     use anyhow::Context;
     use paraseq::{htslib, prelude::*};
 
@@ -214,11 +214,13 @@ pub fn encode_htslib(
     // ponytail: no codec sample here (htslib readers cannot rewind), so with `--quality-codec
     // auto` each thread trials its own first block; sample via a second reader if it matters.
     let writer = builder.build(ohandle)?;
-    let mut processor = Encoder::new(writer)?;
+    let keep_tags = config.tags && matches!(mode, BinseqMode::Cbq);
+    let mut processor = HtslibEncoder::new(Encoder::new(writer)?, keep_tags);
     if paired {
         reader.process_parallel_interleaved(&mut processor, config.threads)
     } else {
         reader.process_parallel(&mut processor, config.threads)
     }?;
-    finish(&mut processor)
+    processor.warn_conflicts();
+    finish(&mut processor.inner)
 }

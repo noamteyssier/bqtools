@@ -429,6 +429,13 @@ pub struct OutputBinseqOptions {
     #[clap(short = 'Q', long)]
     pub skip_quality: bool,
 
+    /// Skip the tags of SAM/BAM/CRAM input (default: included)
+    ///
+    /// Used by cbq (bq and vbq cannot store tags). With `-I`, a record stores the tags
+    /// of both mates together; where they differ on a tag, the first mate's value is kept.
+    #[clap(long)]
+    pub skip_tags: bool,
+
     /// Virtual block size in bytes; accepts K/M/G suffixes (powers of 1024)
     ///
     /// Used by vbq+cbq
@@ -652,6 +659,7 @@ fn parse_memory_size(input: &str) -> Result<usize, String> {
 }
 
 #[derive(Clone)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct BinseqConfig {
     pub compress: bool,
     pub quality: bool,
@@ -659,6 +667,8 @@ pub struct BinseqConfig {
     pub policy: Policy,
     pub bitsize: BitSize,
     pub headers: bool,
+    /// Keep the tags of SAM/BAM/CRAM input
+    pub tags: bool,
     pub threads: usize,
     pub compression_level: i32,
     pub quality_codec: CodecPolicy,
@@ -675,6 +685,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
             policy: options.policy.into(),
             bitsize: options.bitsize(),
             headers: options.headers(),
+            tags: !options.skip_tags,
             threads: options.threads(),
             compression_level: options.level,
             quality_codec: options.quality_codec.into(),

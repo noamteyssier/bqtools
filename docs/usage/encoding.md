@@ -87,6 +87,13 @@ samtools sort -n -o sorted.bam aligned.bam
 bqtools encode sorted.bam -I -o sample.cbq
 ```
 
+The output keeps each record's tags (`CB`, `UB`, `MM`, ...) in `.cbq` files. `cat`, `sample`, `split` and `revcomp` carry them along; FASTQ, FASTA and TSV output drops them. With `-I`, a record stores the tags of both mates together. Where the mates differ on a tag (often `NM` or `MD`), only the first mate's value is kept, with a warning.
+
+```bash
+# drop tags
+bqtools encode aligned.bam -o reads.cbq --skip-tags
+```
+
 !!! note
     SAM/BAM/CRAM needs the `htslib` feature (on by default). Stdin works for `.cbq` and `.vbq`; `.bq` needs a file path.
 

@@ -129,3 +129,99 @@ fn verify_covers_tags() {
     assert!(verify(&files[0]).is_ok());
     assert!(verify(&files[2]).is_err());
 }
+
+/// `encode` keeps the tags of SAM/BAM/CRAM input.
+#[cfg(feature = "htslib")]
+mod encode {
+    use super::*;
+
+    const ALL_TYPES: &str =
+        "XA:A:q\tc0:i:-5\tC0:i:200\ts0:i:-300\tS0:i:60000\ti0:i:-70000\tI0:i:4000000000\t\
+         rq:f:0.5\tCB:Z:ACGT-1\tHX:H:1AFF\tfi:B:C,1,2,3\tfl:B:f,1.5,-2";
+
+    fn all_types() -> Vec<u8> {
+        let mut t = TagBuf::new();
+        t.push_char(b"XA", b'q')
+            .push_int(b"c0", -5)
+            .push_int(b"C0", 200)
+            .push_int(b"s0", -300)
+            .push_int(b"S0", 60_000)
+            .push_int(b"i0", -70_000)
+            .push_int(b"I0", 4_000_000_000)
+            .push_float(b"rq", 0.5)
+            .push_str(b"CB", b"ACGT-1");
+        let mut bytes = t.as_bytes().to_vec();
+        bytes.extend_from_slice(b"HXH1AFF\0");
+        let mut t = TagBuf::new();
+        t.push_array(b"fi", &[1u8, 2, 3])
+            .push_array(b"fl", &[1.5f32, -2.0]);
+        bytes.extend_from_slice(t.as_bytes());
+        bytes
+    }
+
+    /// One SAM line; a CIGAR and an odd length exercise the offset of the tags.
+    fn line(name: &str, flag: u16, tags: &str) -> String {
+        let tab = if tags.is_empty() { "" } else { "\t" };
+        format!("{name}\t{flag}\tc1\t1\t9\t2S3M\t*\t0\t0\tACGTA\tIIIII{tab}{tags}\n")
+    }
+
+    fn encode(sam: &str, ext: &str, extra: &[&str]) -> Result<(TempDir, String), String> {
+        let dir = TempDir::new().unwrap();
+        let path = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let (input, out) = (path("in.sam"), path("out") + ext);
+        std::fs::write(&input, format!("@SQ\tSN:c1\tLN:100\n{sam}")).unwrap();
+        bqtools(&[&["encode", &input, "-o", &out], extra].concat())?;
+        Ok((dir, out))
+    }
+
+    #[test]
+    fn keeps_every_type() {
+        let mut sam = String::new();
+        let mut expected = TagMap::new();
+        for i in 0..5000 {
+            let name = format!("r{i}");
+            let tagged = i % 3 != 0;
+            sam += &line(&name, 0, if tagged { ALL_TYPES } else { "" });
+            let tags = if tagged { all_types() } else { Vec::new() };
+            expected.insert(name.into_bytes(), tags);
+        }
+        let (_dir, out) = encode(&sam, ".cbq", &["-T", "4"]).unwrap();
+        assert_eq!(read_tags(&out), expected);
+
+        let (_dir, out) = encode(&sam, ".cbq", &["--skip-tags"]).unwrap();
+        assert!(read_tags(&out).values().all(Vec::is_empty));
+        // vbq cannot store tags, but tagged input still encodes
+        let (_dir, out) = encode(&sam, ".vbq", &[]).unwrap();
+        assert_eq!(read_tags(&out).len(), 5000);
+    }
+
+    #[test]
+    fn merges_the_tags_of_mates() {
+        let sam = line("p", 65, "CB:Z:AA\tNM:i:1")
+            + &line(
+                "p",
+                129,
+                &format!("NM:i:2\tCB:Z:AA\t{}", "MQ:i:300\tML:B:C,7,8\tMD:Z:5"),
+            );
+        let (_dir, out) = encode(&sam, ".cbq", &["-I"]).unwrap();
+        let mut merged = TagBuf::new();
+        merged
+            .push_str(b"CB", b"AA")
+            .push_int(b"NM", 1)
+            .push_int(b"MQ", 300)
+            .push_array(b"ML", &[7u8, 8])
+            .push_str(b"MD", b"5");
+        assert_eq!(read_tags(&out)[&b"p"[..]], merged.as_bytes());
+    }
+
+    #[test]
+    fn repeated_tag_names_the_record_and_the_way_out() {
+        let sam = line("bad", 0, "NM:i:1\tNM:i:2");
+        let err = encode(&sam, ".cbq", &[]).unwrap_err();
+        assert!(
+            err.contains("`bad`") && err.contains("--skip-tags"),
+            "{err}"
+        );
+        assert!(encode(&sam, ".cbq", &["--skip-tags"]).is_ok());
+    }
+}
