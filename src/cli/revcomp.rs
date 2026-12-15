@@ -6,7 +6,8 @@ use super::{InputBinseq, OutputBinseqRewrite, SegmentSelect};
 ///
 /// The output is cbq (or the input's mode, with a matching `.bq`/`.vbq` `-o`).
 /// Records are written as parallel batches complete, so output order is not
-/// preserved.
+/// preserved. Per-record tags are copied unchanged, including any that describe
+/// single bases (e.g. `MM`/`ML`).
 #[derive(Parser, Debug)]
 pub struct RevcompCommand {
     #[clap(flatten)]

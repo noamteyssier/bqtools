@@ -35,7 +35,7 @@ pub enum InfoView {
     /// File metadata as a JSON array (one object per input)
     Json,
     /// The metadata entries, one `KEY=VALUE` per line (cbq; prefixed `<path>\t` for
-    /// several inputs)
+    /// several inputs). A newline in a value is printed as `\n`
     Meta,
     /// The block index (vbq/cbq; bq files have no index)
     Index,

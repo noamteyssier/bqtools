@@ -81,12 +81,16 @@ impl<W: Write + Send> Encoder<W> {
         Ok(())
     }
 
-    /// Pushes the FASTX records of one spot, one segment each.
-    fn process_records<Rf: paraseq::Record>(&mut self, records: &[Rf]) -> paraseq::Result<()> {
-        with_spot(records, |rec| self.push(&rec)).map_err(IntoParaseqError::into_paraseq_error)
+    /// Pushes the records of one spot, one segment each, with `tags` (BAM aux bytes).
+    pub(super) fn process_records<Rf: paraseq::Record>(
+        &mut self,
+        records: &[Rf],
+        tags: &[u8],
+    ) -> binseq::Result<()> {
+        with_spot(records, |rec| self.push(&rec.tags(tags)))
     }
 
-    fn batch_complete(&mut self) -> binseq::Result<()> {
+    pub(super) fn batch_complete(&mut self) -> binseq::Result<()> {
         self.count.fetch_add(self.t_count, Ordering::Relaxed);
         self.skip.fetch_add(self.t_skip, Ordering::Relaxed);
         self.t_count = 0;
@@ -97,7 +101,7 @@ impl<W: Write + Send> Encoder<W> {
             .ingest_completed(&mut self.t_writer)
     }
 
-    fn thread_complete(&mut self) -> binseq::Result<()> {
+    pub(super) fn thread_complete(&mut self) -> binseq::Result<()> {
         self.writer.lock().unwrap().ingest(&mut self.t_writer)
     }
 
@@ -116,7 +120,8 @@ impl<W: Write + Send> Encoder<W> {
 
 impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> {
     fn process_record(&mut self, record: Rf) -> paraseq::Result<()> {
-        self.process_records(&[record])
+        self.process_records(&[record], &[])
+            .map_err(IntoParaseqError::into_paraseq_error)
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
@@ -130,7 +135,8 @@ impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> 
 
 impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encoder<W> {
     fn process_record_pair(&mut self, record1: Rf, record2: Rf) -> paraseq::Result<()> {
-        self.process_records(&[record1, record2])
+        self.process_records(&[record1, record2], &[])
+            .map_err(IntoParaseqError::into_paraseq_error)
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
@@ -143,7 +149,8 @@ impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encod
 }
 impl<W: Write + Send, Rf: paraseq::Record> MultiParallelProcessor<Rf> for Encoder<W> {
     fn process_multi_record(&mut self, records: &[Rf]) -> paraseq::Result<()> {
-        self.process_records(records)
+        self.process_records(records, &[])
+            .map_err(IntoParaseqError::into_paraseq_error)
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()

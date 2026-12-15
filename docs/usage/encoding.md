@@ -45,7 +45,7 @@ bqtools stores any key and value as-is. It reads one key itself:
 
 `encode` rejects a `segments` value that does not give one name per segment. A file from another writer with an invalid value is still read: bqtools warns and uses `R1`..`RN`.
 
-`cat`, `sample`, `split` and `revcomp` keep the input's entries when they write cbq (`cat` keeps the entries every input stores with the same value, and warns about the rest). Their `--meta KEY=VALUE` sets an entry on the output, replacing the input's value for that key. To change a file's metadata, rewrite it:
+`cat`, `sample`, `split` and `revcomp` keep the input's entries when they write cbq (`cat` keeps the entries every input stores with the same value, and warns about the rest; SAM headers are [merged](#sambamcram)). Their `--meta KEY=VALUE` sets an entry on the output, replacing the input's value for that key. To change a file's metadata, rewrite it:
 
 ```bash
 bqtools cat sample.cbq --meta sample=S2 -o renamed.cbq
@@ -85,6 +85,18 @@ bqtools encode aligned.bam.tmp -fb -o reads.cbq
 # paired alignments must be name-sorted; -I pairs consecutive records
 samtools sort -n -o sorted.bam aligned.bam
 bqtools encode sorted.bam -I -o sample.cbq
+```
+
+The output keeps each record's tags (`CB`, `UB`, `MM`, ...) in `.cbq` files. `cat`, `sample`, `split` and `revcomp` carry them along; FASTQ, FASTA and TSV output drops them. With `-I`, a record stores the tags of both mates together. Where the mates differ on a tag (often `NM` or `MD`), only the first mate's value is kept, with a warning.
+
+The header's `@HD`, `@RG`, `@PG` and `@CO` lines are stored in the file's `sam_header` [metadata](#metadata) entry. `@HD` loses its sort order (`SO`, `GO`, `SS`), and `@SQ` lines are not stored. `cat` merges the headers of its inputs. If two inputs have different `@HD` lines, or define the same `@RG` or `@PG` `ID` differently, the first is kept, with a warning.
+
+```bash
+# print the stored header
+bqtools info reads.cbq --view json | jq -r '.[0].metadata[] | select(.[0] == "sam_header")[1]'
+
+# drop tags and header
+bqtools encode aligned.bam -o reads.cbq --skip-tags
 ```
 
 !!! note
