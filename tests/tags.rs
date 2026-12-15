@@ -203,6 +203,7 @@ mod encode {
 
     #[test]
     fn keeps_the_header() {
+        const HD: &str = "@HD\tVN:1.6\tpb:5.0.0";
         const RG1: &str = "@RG\tID:1\tSM:a";
         const PG: &str = "@PG\tID:x\tPN:x";
         const CO: &str = "@CO\tID:1 twice";
@@ -210,10 +211,18 @@ mod encode {
             let sam = header.join("\n") + "\n" + &line("r", 0, "RG:Z:1");
             encode(&sam, ext, extra).unwrap()
         };
-        let a = [RG1, PG, CO, CO];
-        let (dir, a_cbq) = with(&a, ".cbq", &[]);
+        let a = [HD, RG1, PG, CO, CO];
+        let (dir, a_cbq) = with(
+            &[&a[..1], &["@SQ\tSN:c2\tLN:9"], &a[1..]].concat(),
+            ".cbq",
+            &[],
+        );
         // `@SQ` is left out
         assert_eq!(sam_header(&a_cbq).unwrap(), a.join("\n"));
+        // so is the sort order
+        let sorted = ["@HD\tVN:1.6\tSO:coordinate\tpb:5.0.0\tGO:query\tSS:x", RG1];
+        let (_dir, out) = with(&sorted, ".cbq", &[]);
+        assert_eq!(sam_header(&out).unwrap(), [HD, RG1].join("\n"));
         let view = bqtools(&["info", "--view", "meta", &a_cbq]).unwrap();
         assert_eq!(view, format!("sam_header={}\n", a.join("\\n")));
 
@@ -226,12 +235,23 @@ mod encode {
         let (_dir, none) = encode(&line("r", 0, ""), ".cbq", &[]).unwrap();
         assert_eq!(sam_header(&none), None);
 
-        // cat merges: an ID both inputs define keeps the first's line
-        let b = ["@RG\tID:2\tSM:b", "@PG\tID:x\tPN:other", CO, "@CO\tb"];
+        // cat merges: an ID both inputs define, and `@HD`, keep the first's line
+        let b = [
+            "@HD\tVN:1.5",
+            "@RG\tID:2\tSM:b",
+            "@PG\tID:x\tPN:other",
+            CO,
+            "@CO\tb",
+        ];
         let (_dir, b_cbq) = with(&b, ".cbq", &[]);
         let out = dir.path().join("cat.cbq").to_str().unwrap().to_string();
         bqtools(&["cat", &none, &a_cbq, &b_cbq, "-o", &out]).unwrap();
-        let merged = [RG1, PG, CO, CO, b[0], b[3]].join("\n");
+        let merged = [HD, RG1, PG, CO, CO, b[1], b[4]].join("\n");
+        assert_eq!(sam_header(&out).unwrap(), merged);
+        // `@HD` stays first when only a later input has one
+        let (_dir, c_cbq) = with(&[RG1], ".cbq", &[]);
+        bqtools(&["cat", &c_cbq, &b_cbq, "-o", &out]).unwrap();
+        let merged = [b[0], RG1, b[1], b[2], b[3], b[4]].join("\n");
         assert_eq!(sam_header(&out).unwrap(), merged);
     }
 

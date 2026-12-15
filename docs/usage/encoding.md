@@ -89,7 +89,7 @@ bqtools encode sorted.bam -I -o sample.cbq
 
 The output keeps each record's tags (`CB`, `UB`, `MM`, ...) in `.cbq` files. `cat`, `sample`, `split` and `revcomp` carry them along; FASTQ, FASTA and TSV output drops them. With `-I`, a record stores the tags of both mates together. Where the mates differ on a tag (often `NM` or `MD`), only the first mate's value is kept, with a warning.
 
-The header's `@RG`, `@PG` and `@CO` lines are stored in the file's `sam_header` [metadata](#metadata) entry; `@HD` and `@SQ` are not. `cat` merges the headers of its inputs. If two inputs define the same `@RG` or `@PG` `ID` differently, the first definition is kept, with a warning.
+The header's `@HD`, `@RG`, `@PG` and `@CO` lines are stored in the file's `sam_header` [metadata](#metadata) entry. `@HD` loses its sort order (`SO`, `GO`, `SS`), and `@SQ` lines are not stored. `cat` merges the headers of its inputs. If two inputs have different `@HD` lines, or define the same `@RG` or `@PG` `ID` differently, the first is kept, with a warning.
 
 ```bash
 # print the stored header

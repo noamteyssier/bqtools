@@ -433,7 +433,8 @@ pub struct OutputBinseqOptions {
     ///
     /// Used by cbq (bq and vbq cannot store tags). With `-I`, a record stores the tags
     /// of both mates together; where they differ on a tag, the first mate's value is kept.
-    /// The header's `@RG`, `@PG` and `@CO` lines go in the `sam_header` metadata entry.
+    /// The header's `@HD` (without its sort order), `@RG`, `@PG` and `@CO` lines go in the
+    /// `sam_header` metadata entry.
     #[clap(long)]
     pub skip_tags: bool,
 

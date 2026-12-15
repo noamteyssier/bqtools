@@ -36,15 +36,28 @@ fn aux_bytes(rec: &bam::Record) -> &[u8] {
     &data[start..]
 }
 
-/// The `@RG`, `@PG` and `@CO` lines of a SAM header. The rest (`@HD`, `@SQ`) describes the
-/// sort order and alignments, which cbq does not store.
+/// The `@HD`, `@RG`, `@PG` and `@CO` lines of a SAM header. `@HD` loses its sort order and
+/// grouping (`SO`, `GO`, `SS`), which a cbq file need not keep; `@SQ` describes alignments,
+/// which cbq does not store.
 pub fn header_lines(header: &[u8]) -> String {
     let text = String::from_utf8_lossy(header);
     if matches!(text, Cow::Owned(_)) {
         warn!("The SAM header is not valid UTF-8; storing it with replacement characters");
     }
+    let no_order = |f: &&str| !["SO:", "GO:", "SS:"].iter().any(|k| f.starts_with(k));
     text.lines()
-        .filter(|l| ["@RG\t", "@PG\t", "@CO\t"].iter().any(|k| l.starts_with(k)))
+        .filter_map(|l| match l {
+            _ if l.starts_with("@HD\t") => Some(
+                l.split('\t')
+                    .filter(no_order)
+                    .collect::<Vec<_>>()
+                    .join("\t"),
+            ),
+            _ if ["@RG\t", "@PG\t", "@CO\t"].iter().any(|k| l.starts_with(k)) => {
+                Some(l.to_string())
+            }
+            _ => None,
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

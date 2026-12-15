@@ -32,7 +32,8 @@ fn same_header<H: PartialEq>(paths: &[String], get: impl Fn(&str) -> Result<H>) 
 }
 
 /// Merges the SAM header lines of several inputs: the first's, then those each other input
-/// adds. When two lines of a type share an `ID`, the first is kept, with a warning.
+/// adds. When two lines of a type share an `ID`, or two inputs have different `@HD` lines,
+/// the first is kept, with a warning.
 fn merge_sam_headers<'a>(headers: impl Iterator<Item = &'a str>) -> String {
     let (mut seen, mut ids) = (HashSet::new(), HashSet::new());
     let (mut merged, mut dropped) = (Vec::new(), BTreeSet::new());
@@ -43,9 +44,12 @@ fn merge_sam_headers<'a>(headers: impl Iterator<Item = &'a str>) -> String {
             seen.insert(line);
             let mut fields = line.split('\t');
             let kind = fields.next().filter(|k| *k != "@CO");
-            let id = kind.zip(fields.find(|f| f.starts_with("ID:")));
+            let id = match kind {
+                Some("@HD") => Some(("@HD", "")), // one per header
+                kind => kind.zip(fields.find(|f| f.starts_with("ID:"))),
+            };
             match id.filter(|id| !ids.insert(*id)) {
-                Some((kind, id)) => _ = dropped.insert(format!("{kind} {id}")),
+                Some((kind, id)) => _ = dropped.insert(format!("{kind} {id}").trim().to_string()),
                 None => merged.push(line),
             }
         }
@@ -57,6 +61,8 @@ fn merge_sam_headers<'a>(headers: impl Iterator<Item = &'a str>) -> String {
             dropped.join(", ")
         );
     }
+    // `@HD` comes first, even when the first input has none
+    merged.sort_by_key(|l| !l.starts_with("@HD\t"));
     merged.join("\n")
 }
 
