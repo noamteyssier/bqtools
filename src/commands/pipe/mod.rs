@@ -17,7 +17,23 @@ use utils::{create_fifos, FifoGuard};
 /// for the single segment of single-end files (unlabelled FIFOs).
 pub type Channel = Option<usize>;
 
+/// `main` restores the default SIGPIPE action (quiet exit for `decode | head`). Here a
+/// reader closing its FIFO early would then kill the process before `FifoGuard` unlinks
+/// the FIFOs, so ignore SIGPIPE: the write fails with EPIPE, the error propagates and
+/// the guard cleans up.
+#[cfg(unix)]
+fn ignore_sigpipe() {
+    // SAFETY: called before any thread is spawned; only changes this process's disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+
+#[cfg(not(unix))]
+fn ignore_sigpipe() {}
+
 pub fn run(args: &PipeCommand) -> Result<()> {
+    ignore_sigpipe();
     let opts = &args.pipe;
     let format = opts.format;
     if args.input.is_stdin() {
