@@ -46,6 +46,9 @@ struct State {
 pub struct Queue {
     state: Mutex<State>,
     cv: Condvar,
+    /// Written buffers handed back to the workers, so a batch reuses warm pages instead of
+    /// faulting in a fresh allocation (2.2M minor faults on Revio without this).
+    free: Mutex<Vec<Vec<u8>>>,
 }
 impl Queue {
     pub fn new(start: usize) -> Self {
@@ -68,6 +71,11 @@ impl Queue {
         Ok(())
     }
 
+    /// An empty buffer, reusing a written one when available.
+    fn recycled(&self) -> Vec<u8> {
+        self.free.lock().unwrap().pop().unwrap_or_default()
+    }
+
     pub fn finish(&self) {
         self.state.lock().unwrap().done = true;
         self.cv.notify_all();
@@ -83,6 +91,7 @@ impl Queue {
 
     fn drain_inner(&self, path: &str, end: usize) -> Result<()> {
         let mut fifo = File::options().write(true).open(path)?;
+        grow_pipe(&fifo);
         loop {
             let buf = {
                 let mut s = self.state.lock().unwrap();
@@ -102,9 +111,26 @@ impl Queue {
                 }
             };
             fifo.write_all(&buf)?;
+            let mut buf = buf;
+            buf.clear();
+            self.free.lock().unwrap().push(buf);
         }
     }
 }
+
+/// Ask for a 1 MiB pipe buffer (capped by /proc/sys/fs/pipe-max-size): with the default
+/// 64 KiB the writer and reader wake each other every 64 KiB. Best effort; failure is ignored.
+#[cfg(target_os = "linux")]
+fn grow_pipe(fifo: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: plain fcntl on an fd we own.
+    unsafe {
+        libc::fcntl(fifo.as_raw_fd(), libc::F_SETPIPE_SZ, 1 << 20);
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn grow_pipe(_: &File) {}
 
 /// Formats each batch into one buffer per channel and queues them.
 #[derive(Clone)]
@@ -163,7 +189,8 @@ impl ParallelProcessor for OrderedProcessor {
             return Ok(()); // block held no records in range
         };
         for ((_, q), buf) in self.queues.iter().zip(&mut self.local) {
-            q.push(first, count, std::mem::take(buf))?;
+            let next = q.recycled();
+            q.push(first, count, std::mem::replace(buf, next))?;
         }
         Ok(())
     }
