@@ -143,7 +143,12 @@ fn run_ordered(
         for w in writers {
             w.join().unwrap()?;
         }
-        Ok(decoded?)
+        decoded?;
+        anyhow::ensure!(
+            queues.iter().all(|(_, q)| q.reached(span.end)),
+            "pipe stopped before the end of the input"
+        );
+        Ok(())
     })
 }
 

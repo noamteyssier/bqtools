@@ -10,7 +10,7 @@ use std::{
     fs::File,
     io::Write,
     ops::Range,
-    sync::{mpsc, Arc, Condvar, Mutex},
+    sync::{mpsc, Arc, Condvar, Mutex, PoisonError},
     time::Duration,
 };
 
@@ -30,7 +30,10 @@ use crate::{
 /// writer needs next is always admitted, so a full queue never deadlocks.
 pub const QUEUE_BYTES: usize = 128 << 20;
 
+/// FIFO write sizes on Linux for one output and for several. Both were
+/// tuned separately; they are not meant to match.
 const WRITE_BYTES: usize = 44 << 10;
+const WRITE_BYTES_MULTI: usize = 48 << 10;
 
 #[derive(Default)]
 struct State {
@@ -46,6 +49,9 @@ struct State {
     done: bool,
     /// The writer stopped early; workers must give up instead of waiting.
     closed: bool,
+    /// A decode thread exited without finishing, so a batch may never arrive.
+    /// Batches over the limit are dropped instead of waiting on the gap.
+    lost: bool,
 }
 
 #[derive(Default)]
@@ -70,11 +76,17 @@ impl<const LIMIT: usize> Queue<LIMIT> {
 
     fn push(&self, first: usize, count: usize, buf: Vec<u8>) -> binseq::Result<()> {
         let mut s = self.state.lock().unwrap();
-        while !s.closed && first != s.next && s.bytes >= LIMIT {
+        let full = |s: &State| first != s.next && s.bytes >= LIMIT;
+        while !s.closed && !s.lost && full(&s) {
             s = self.space.wait(s).unwrap();
         }
         if s.closed {
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
+        }
+        if s.lost && full(&s) {
+            // Return Ok so the failed thread's error is the one reported.
+            // `reached` catches the truncation if no thread failed.
+            return Ok(());
         }
         s.bytes += buf.len();
         s.pending.insert(first, (count, buf));
@@ -100,6 +112,20 @@ impl<const LIMIT: usize> Queue<LIMIT> {
     /// An empty buffer, reusing a written one when available.
     fn recycled(&self) -> Vec<u8> {
         self.free.lock().unwrap().pop().unwrap_or_default()
+    }
+
+    /// A decode thread exited early: stop waiting on space for its batches.
+    fn lose(&self) {
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .lost = true;
+        self.space.notify_all();
+    }
+
+    /// Whether the writer got every record up to `end`.
+    pub fn reached(&self, end: usize) -> bool {
+        self.state.lock().unwrap().next == end
     }
 
     pub fn finish(&self) {
@@ -169,7 +195,7 @@ impl<const LIMIT: usize> Queue<LIMIT> {
             for chunk in buf.chunks(if self.single_output {
                 WRITE_BYTES
             } else {
-                48 << 10
+                WRITE_BYTES_MULTI
             }) {
                 fifo.write_all(chunk)?;
             }
@@ -197,7 +223,6 @@ fn grow_pipe(fifo: &File) {
 fn grow_pipe(_: &File) {}
 
 /// Formats each batch into one buffer per channel and queues them.
-#[derive(Clone)]
 pub struct OrderedProcessor {
     queues: Arc<Vec<(Channel, Queue)>>,
     local: Vec<Vec<u8>>,
@@ -205,6 +230,31 @@ pub struct OrderedProcessor {
     batch: Option<(usize, usize)>,
     format: FileFormat,
     fallback: Vec<u8>,
+    /// False for a worker clone until `on_thread_complete`. binseq gives no
+    /// other sign that a worker failed (its error is reported only after
+    /// every worker returns), so dropping an unfinished clone releases the
+    /// queues. BQ also skips `on_thread_complete` for a thread with no records;
+    /// `reached` turns that case into an error, not lost records.
+    finished: bool,
+}
+impl Clone for OrderedProcessor {
+    fn clone(&self) -> Self {
+        Self {
+            queues: self.queues.clone(),
+            local: vec![Vec::new(); self.local.len()],
+            batch: None,
+            format: self.format,
+            fallback: Vec::new(),
+            finished: false,
+        }
+    }
+}
+impl Drop for OrderedProcessor {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.queues.iter().for_each(|(_, q)| q.lose());
+        }
+    }
 }
 impl OrderedProcessor {
     pub fn new(channels: &[Channel], range: &Range<usize>, format: FileFormat) -> Self {
@@ -218,6 +268,7 @@ impl OrderedProcessor {
             batch: None,
             format,
             fallback: Vec::new(),
+            finished: true, // the template, never a worker
         }
     }
 
@@ -258,6 +309,11 @@ impl ParallelProcessor for OrderedProcessor {
         }
         Ok(())
     }
+
+    fn on_thread_complete(&mut self) -> binseq::Result<()> {
+        self.finished = true;
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -285,6 +341,32 @@ mod tests {
             assert!(queue.push(1, 1, vec![1]).is_err());
         });
         Ok(())
+    }
+
+    /// A worker that dies holding the next batch must not leave the others
+    /// blocked on a full queue (decode could then never return).
+    #[test]
+    fn lost_worker_releases_full_queue() {
+        let queue = Queue::<8>::new(0, false);
+        queue.push(1, 1, vec![1; 8]).unwrap(); // full, and batch 0 never comes
+        std::thread::scope(|scope| {
+            let blocked = scope.spawn(|| queue.push(2, 1, vec![2; 8]));
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(!blocked.is_finished());
+            queue.lose();
+            blocked.join().unwrap().unwrap();
+        });
+        assert!(!queue.reached(3));
+
+        // Only an unfinished worker clone counts as lost.
+        let proc = OrderedProcessor::new(&[None], &(0..1), FileFormat::Fastq);
+        let mut done = proc.clone();
+        done.on_thread_complete().unwrap();
+        drop(done);
+        let lost = |p: &OrderedProcessor| p.queues()[0].1.state.lock().unwrap().lost;
+        assert!(!lost(&proc));
+        drop(proc.clone());
+        assert!(lost(&proc));
     }
 
     #[test]
