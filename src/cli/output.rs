@@ -282,6 +282,14 @@ pub struct OutputBinseq {
     /// Keys must be unique and keep their order; `bqtools info` lists them.
     #[clap(long = "meta", value_name = "KEY=VALUE", value_parser = parse_meta)]
     pub metadata: Vec<(String, String)>,
+
+    /// Write records in input order
+    ///
+    /// By default each thread writes its blocks as they fill, so batches of records
+    /// come out shuffled. Ordered cbq encodes about as fast, holding about one more
+    /// block in memory per thread; ordered vbq encodes do not scale with threads.
+    #[clap(long)]
+    pub ordered: bool,
 }
 
 /// `--meta` for commands that rewrite a BINSEQ file.
@@ -329,6 +337,7 @@ impl OutputBinseq {
     pub fn config(&self) -> BinseqConfig {
         BinseqConfig {
             metadata: self.metadata.clone(),
+            ordered: self.ordered,
             ..self.options.into()
         }
     }
@@ -677,6 +686,8 @@ pub struct BinseqConfig {
     pub header_codec: CodecPolicy,
     /// Metadata entries, in order
     pub metadata: Vec<(String, String)>,
+    /// Write records in input order (encode only)
+    pub ordered: bool,
 }
 impl From<OutputBinseqOptions> for BinseqConfig {
     fn from(options: OutputBinseqOptions) -> Self {
@@ -693,6 +704,7 @@ impl From<OutputBinseqOptions> for BinseqConfig {
             quality_codec: options.quality_codec.into(),
             header_codec: options.header_codec.into(),
             metadata: Vec::new(),
+            ordered: false,
         }
     }
 }

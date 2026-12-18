@@ -182,6 +182,14 @@ impl<W: Write + Send> ParallelProcessor<RefRecord<'_>> for HtslibEncoder<W> {
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
     }
+    fn on_batch_released(&mut self) -> paraseq::Result<()> {
+        self.inner
+            .batch_released()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn requires_ordering(&self) -> bool {
+        self.inner.ordered
+    }
     fn on_thread_complete(&mut self) -> paraseq::Result<()> {
         self.thread_complete()
     }
@@ -197,6 +205,14 @@ impl<W: Write + Send> PairedParallelProcessor<RefRecord<'_>> for HtslibEncoder<W
     }
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
+    }
+    fn on_batch_released(&mut self) -> paraseq::Result<()> {
+        self.inner
+            .batch_released()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn requires_ordering(&self) -> bool {
+        self.inner.ordered
     }
     fn on_thread_complete(&mut self) -> paraseq::Result<()> {
         self.thread_complete()
