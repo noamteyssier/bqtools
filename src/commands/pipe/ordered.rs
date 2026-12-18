@@ -10,7 +10,8 @@ use std::{
     fs::File,
     io::Write,
     ops::Range,
-    sync::{Arc, Condvar, Mutex},
+    sync::{mpsc, Arc, Condvar, Mutex},
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -29,6 +30,8 @@ use crate::{
 /// writer needs next is always admitted, so a full queue never deadlocks.
 pub const QUEUE_BYTES: usize = 128 << 20;
 
+const WRITE_BYTES: usize = 44 << 10;
+
 #[derive(Default)]
 struct State {
     /// Record index the writer needs next.
@@ -36,6 +39,9 @@ struct State {
     /// first record index -> (record count, formatted bytes)
     pending: BTreeMap<usize, (usize, Vec<u8>)>,
     bytes: usize,
+    /// Dropping a sender releases one worker. Resume the most recent first
+    /// so a fast decoder can reuse its hot buffers while others stay asleep.
+    idle: Vec<mpsc::Sender<()>>,
     /// No more batches will arrive (decode finished, or failed).
     done: bool,
     /// The writer stopped early; workers must give up instead of waiting.
@@ -43,31 +49,51 @@ struct State {
 }
 
 #[derive(Default)]
-pub struct Queue {
+pub struct Queue<const LIMIT: usize = QUEUE_BYTES> {
     state: Mutex<State>,
-    cv: Condvar,
+    ready: Condvar,
+    single_output: bool,
+    space: Condvar,
     /// Written buffers handed back to the workers, so a batch reuses warm pages instead of
     /// faulting in a fresh allocation (2.2M minor faults on Revio without this).
     free: Mutex<Vec<Vec<u8>>>,
 }
-impl Queue {
-    pub fn new(start: usize) -> Self {
-        let q = Self::default();
+impl<const LIMIT: usize> Queue<LIMIT> {
+    fn new(start: usize, single_output: bool) -> Self {
+        let q = Self {
+            single_output,
+            ..Self::default()
+        };
         q.state.lock().unwrap().next = start;
         q
     }
 
     fn push(&self, first: usize, count: usize, buf: Vec<u8>) -> binseq::Result<()> {
         let mut s = self.state.lock().unwrap();
-        while !s.closed && first != s.next && s.bytes >= QUEUE_BYTES {
-            s = self.cv.wait(s).unwrap();
+        while !s.closed && first != s.next && s.bytes >= LIMIT {
+            s = self.space.wait(s).unwrap();
         }
         if s.closed {
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into());
         }
         s.bytes += buf.len();
         s.pending.insert(first, (count, buf));
-        self.cv.notify_all();
+        if first == s.next {
+            self.ready.notify_one();
+        }
+        // A large dequeue can make room for more than one smaller batch.
+        if s.bytes < LIMIT {
+            self.space.notify_one();
+        }
+        // With one FIFO, decoding far ahead evicts batches from cache before
+        // the writer can copy them. Pause only after publishing a batch
+        // with the next batch ready. Never pause between segments of a batch.
+        if self.single_output && s.pending.contains_key(&s.next) {
+            let (resume, wait) = mpsc::channel();
+            s.idle.push(resume);
+            drop(s);
+            let _ = wait.recv();
+        }
         Ok(())
     }
 
@@ -78,14 +104,16 @@ impl Queue {
 
     pub fn finish(&self) {
         self.state.lock().unwrap().done = true;
-        self.cv.notify_all();
+        self.ready.notify_one();
     }
 
     /// Writes batches to `path` in record order until `end`.
     pub fn drain(&self, path: &str, end: usize) -> Result<()> {
         let res = self.drain_inner(path, end);
-        self.state.lock().unwrap().closed = true;
-        self.cv.notify_all();
+        let mut s = self.state.lock().unwrap();
+        s.closed = true;
+        s.idle.clear();
+        self.space.notify_all();
         res
     }
 
@@ -100,16 +128,52 @@ impl Queue {
                     if let Some((count, buf)) = s.pending.remove(&next) {
                         s.next += count;
                         s.bytes -= buf.len();
-                        self.cv.notify_all();
+                        // Usually only one producer can refill the space. At a
+                        // gap, the producer of the next batch must wake even
+                        // if the queue is full and other producers are waiting.
+                        if !s.pending.contains_key(&s.next) {
+                            self.space.notify_all();
+                        } else if s.bytes < LIMIT {
+                            self.space.notify_one();
+                        }
+                        if s.pending.is_empty() {
+                            s.idle.pop();
+                        }
                         break buf;
                     }
                     // Stopping short of `end` means decode failed; it reports why.
                     if s.next == end || s.done {
                         return Ok(());
                     }
-                    s = self.cv.wait(s).unwrap();
+                    // The writer caught up. Add another decoder. If the gap
+                    // persists, release everyone, including on decode errors
+                    // where finish() cannot run until all workers return.
+                    s.idle.pop();
+                    if s.idle.is_empty() {
+                        s = self.ready.wait(s).unwrap();
+                    } else {
+                        let (guard, timeout) = self
+                            .ready
+                            .wait_timeout(s, Duration::from_millis(1))
+                            .unwrap();
+                        s = guard;
+                        if timeout.timed_out() {
+                            s.idle.clear();
+                        }
+                    }
                 }
             };
+            // On Linux, shorter writes let the reader drain the FIFO
+            // between copies. Keep the larger pipe to absorb scheduling gaps.
+            #[cfg(target_os = "linux")]
+            for chunk in buf.chunks(if self.single_output {
+                WRITE_BYTES
+            } else {
+                48 << 10
+            }) {
+                fifo.write_all(chunk)?;
+            }
+            #[cfg(not(target_os = "linux"))]
             fifo.write_all(&buf)?;
             let mut buf = buf;
             buf.clear();
@@ -146,7 +210,7 @@ impl OrderedProcessor {
     pub fn new(channels: &[Channel], range: &Range<usize>, format: FileFormat) -> Self {
         let queues = channels
             .iter()
-            .map(|&ch| (ch, Queue::new(range.start)))
+            .map(|&ch| (ch, Queue::new(range.start, channels.len() == 1)))
             .collect();
         Self {
             queues: Arc::new(queues),
@@ -191,6 +255,68 @@ impl ParallelProcessor for OrderedProcessor {
         for ((_, q), buf) in self.queues.iter().zip(&mut self.local) {
             let next = q.recycled();
             q.push(first, count, std::mem::replace(buf, next))?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn single_output_releases_idle_decoders_on_writer_error() -> Result<()> {
+        let queue = Queue::<QUEUE_BYTES>::new(0, true);
+        let dir = tempfile::tempdir()?;
+        std::thread::scope(|scope| {
+            let worker = scope.spawn(|| queue.push(0, 1, vec![0; WRITE_BYTES]));
+            let state = queue.state.lock().unwrap();
+            let state = queue
+                .ready
+                .wait_while(state, |s| s.pending.is_empty())
+                .unwrap();
+            let idle = state.idle.len();
+            drop(state);
+
+            let missing = dir.path().join("missing");
+            assert!(queue.drain(missing.to_str().unwrap(), 1).is_err());
+            assert_eq!(idle, 1);
+            worker.join().unwrap().unwrap();
+            assert!(queue.push(1, 1, vec![1]).is_err());
+        });
+        Ok(())
+    }
+
+    #[test]
+    fn full_queue_drains_across_gaps_and_chunk_boundaries() -> Result<()> {
+        check_order(false)?;
+        check_order(true)
+    }
+
+    fn check_order(single_output: bool) -> Result<()> {
+        const LEN: usize = (96 << 10) + 1;
+        // One out-of-order batch fills the queue. The writer must still be
+        // able to get the missing batches and unblock the other producers.
+        let queue = Queue::<LEN>::new(0, single_output);
+        queue.push(3, 1, vec![3; LEN])?;
+        let out = tempfile::NamedTempFile::new()?;
+        std::thread::scope(|scope| -> Result<()> {
+            for offset in 0..3 {
+                let q = &queue;
+                scope.spawn(move || {
+                    for i in (offset..24).step_by(3) {
+                        if i != 3 {
+                            q.push(i, 1, vec![i as u8; LEN]).unwrap();
+                        }
+                    }
+                });
+            }
+            queue.drain(out.path().to_str().unwrap(), 24)
+        })?;
+        let bytes = std::fs::read(out.path())?;
+        assert_eq!(bytes.len(), 24 * LEN);
+        for (i, batch) in bytes.chunks(LEN).enumerate() {
+            assert!(batch.iter().all(|&b| b == i as u8));
         }
         Ok(())
     }
