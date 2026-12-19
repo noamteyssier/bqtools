@@ -27,6 +27,17 @@ pub struct PipeOptions {
     #[clap(short = 'p', long, default_value = "0")]
     num_pipes: usize,
 
+    /// Decode with this many threads into a single FIFO per segment (0 = all CPUs)
+    ///
+    /// Instead of `-p` shards, write one FIFO (single-end) or one `R1`..`RN`
+    /// group holding every record in file order, so `{​n}` is always 0. Each
+    /// FIFO has its own writer and up to 128 MiB of queued output, so a reader
+    /// may drain one segment that far ahead of the others without stalling.
+    /// Parallel decode needs CBQ input; BQ/VBQ inputs work but decode mostly
+    /// serially. Mutually exclusive with `-p`.
+    #[clap(short = 'T', long, conflicts_with = "num_pipes")]
+    threads: Option<usize>,
+
     /// Record format written to each FIFO
     #[clap(short, long, default_value = "q", value_parser = format_parser(&[FileFormat::Fasta, FileFormat::Fastq]))]
     pub format: FileFormat,
@@ -66,6 +77,11 @@ pub struct PipeOptions {
 impl PipeCommand {
     pub fn num_pipes(&self) -> usize {
         clamp_threads(self.pipe.num_pipes)
+    }
+
+    /// Decode threads for the single ordered shard, if `-T` was given.
+    pub fn threads(&self) -> Option<usize> {
+        self.pipe.threads.map(clamp_threads)
     }
 }
 

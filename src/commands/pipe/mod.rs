@@ -1,4 +1,5 @@
 pub mod exec;
+pub mod ordered;
 pub mod processor;
 pub mod utils;
 
@@ -16,7 +17,23 @@ use utils::{create_fifos, FifoGuard};
 /// for the single segment of single-end files (unlabelled FIFOs).
 pub type Channel = Option<usize>;
 
+/// `main` restores the default SIGPIPE action (quiet exit for `decode | head`). Here a
+/// reader closing its FIFO early would then kill the process before `FifoGuard` unlinks
+/// the FIFOs, so ignore SIGPIPE: the write fails with EPIPE, the error propagates and
+/// the guard cleans up.
+#[cfg(unix)]
+fn ignore_sigpipe() {
+    // SAFETY: called before any thread is spawned; only changes this process's disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+    }
+}
+
+#[cfg(not(unix))]
+fn ignore_sigpipe() {}
+
 pub fn run(args: &PipeCommand) -> Result<()> {
+    ignore_sigpipe();
     let opts = &args.pipe;
     let format = opts.format;
     if args.input.is_stdin() {
@@ -25,7 +42,9 @@ pub fn run(args: &PipeCommand) -> Result<()> {
     let reader = BinseqReader::new(args.input.path())?;
     let span = args.input.range(reader.num_records()?)?;
     let num_segments = reader.num_segments();
-    let num_pipes = if num_segments > 1 {
+    let num_pipes = if args.threads().is_some() {
+        1
+    } else if num_segments > 1 {
         (args.num_pipes() / num_segments).max(1)
     } else {
         args.num_pipes()
@@ -63,8 +82,6 @@ pub fn run(args: &PipeCommand) -> Result<()> {
         fifo_guard.0.len()
     );
 
-    let records_per_pipe = span.len() / num_pipes;
-
     // Spawn consumer processes before writer threads: opening a FIFO for writing
     // blocks until a reader connects, so readers must be in-flight first.
     let mut consumers = match tmpl {
@@ -79,6 +96,71 @@ pub fn run(args: &PipeCommand) -> Result<()> {
         None => Vec::new(),
     };
 
+    if let Some(threads) = args.threads() {
+        run_ordered(reader, basename, &channels, format, threads, span)?;
+    } else {
+        run_sharded(args, basename, &channels, format, num_pipes, span)?;
+    }
+
+    for child in &mut consumers {
+        let status = child.wait()?;
+        if !status.success() {
+            anyhow::bail!("exec command failed with status: {status}");
+        }
+    }
+
+    // `fifo_guard` unlinks the FIFOs as it drops here (and on any early return above).
+    info!("Closing FIFOs");
+    drop(fifo_guard);
+
+    Ok(())
+}
+
+/// One FIFO per channel fed by `threads` decode threads, in record order.
+fn run_ordered(
+    reader: BinseqReader,
+    basename: &str,
+    channels: &[Channel],
+    format: FileFormat,
+    threads: usize,
+    span: std::ops::Range<usize>,
+) -> Result<()> {
+    let proc = ordered::OrderedProcessor::new(channels, &span, format);
+    let queues = proc.queues().clone();
+    thread::scope(|s| -> Result<()> {
+        let writers: Vec<_> = queues
+            .iter()
+            .map(|(ch, q)| {
+                let path = utils::name_fifo(basename, 0, *ch, format);
+                let end = span.end;
+                s.spawn(move || q.drain(&path, end))
+            })
+            .collect();
+        let decoded = reader.process_parallel_range(proc, threads, span.clone());
+        queues.iter().for_each(|(_, q)| q.finish());
+        // A writer error (e.g. a reader closed its FIFO) is the root cause of
+        // any decode error it triggered, so report it first.
+        for w in writers {
+            w.join().unwrap()?;
+        }
+        decoded?;
+        anyhow::ensure!(
+            queues.iter().all(|(_, q)| q.reached(span.end)),
+            "pipe stopped before the end of the input"
+        );
+        Ok(())
+    })
+}
+
+fn run_sharded(
+    args: &PipeCommand,
+    basename: &str,
+    channels: &[Channel],
+    format: FileFormat,
+    num_pipes: usize,
+    span: std::ops::Range<usize>,
+) -> Result<()> {
+    let records_per_pipe = span.len() / num_pipes;
     // For each pipe, open a thread which handles the init and exit of the writer.
     // Named pipes block on open until both reader and writer connect.
     let mut handles = Vec::new();
@@ -90,7 +172,7 @@ pub fn run(args: &PipeCommand) -> Result<()> {
             rstart + records_per_pipe
         };
 
-        for &channel in &channels {
+        for &channel in channels {
             handles.push(spawn_pipe_thread(
                 basename.to_string(),
                 args.input.path().to_string(),
@@ -105,18 +187,6 @@ pub fn run(args: &PipeCommand) -> Result<()> {
     for handle in handles {
         handle.join().unwrap()?;
     }
-
-    for child in &mut consumers {
-        let status = child.wait()?;
-        if !status.success() {
-            anyhow::bail!("exec command failed with status: {status}");
-        }
-    }
-
-    // `fifo_guard` unlinks the FIFOs as it drops here (and on any early return above).
-    info!("Closing FIFOs");
-    drop(fifo_guard);
-
     Ok(())
 }
 
@@ -523,6 +593,52 @@ mod tests {
         assert!(
             leftover.is_empty(),
             "FIFOs were leaked on error: {leftover:?}"
+        );
+        Ok(())
+    }
+
+    /// `-T`: one FIFO per segment from several decode threads, in the same
+    /// (file) order as a single-threaded `-p 1` and with mates still paired.
+    #[test]
+    fn test_pipe_threads_ordered_paired() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (r1, r2) = (
+            write_fastx().nrec(5000).call()?,
+            write_fastx().nrec(5000).call()?,
+        );
+        let cbq = dir.path().join("paired.cbq");
+        crate::commands::encode::run(&crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            r1.path().to_str().unwrap(),
+            r2.path().to_str().unwrap(),
+            "-B",
+            "4K", // many small blocks, so threads finish out of order
+            "-o",
+            cbq.to_str().unwrap(),
+        ])?)?;
+        let basepath = basepath(&dir);
+        let out = |name: &str| dir.path().join(name).to_str().unwrap().to_string();
+        let pipe = |flags: &[&str], tag: &str| -> Result<(String, String)> {
+            let (a, b) = (out(&format!("{tag}_1.fq")), out(&format!("{tag}_2.fq")));
+            let mut args = vec!["pipe", cbq.to_str().unwrap(), "-b", &basepath];
+            args.extend(flags);
+            // reads all of R1 before opening R2: the queue absorbs the skew
+            let tmpl = format!("cat {{R1}} > {a} && cat {{R2}} > {b}");
+            args.extend(["-x", &tmpl]);
+            super::run(&crate::cli::PipeCommand::try_parse_from(args)?)?;
+            Ok((std::fs::read_to_string(a)?, std::fs::read_to_string(b)?))
+        };
+        let (ref1, ref2) = pipe(&["-p", "1"], "ref")?;
+        let (t1, t2) = pipe(&["-T", "4"], "t")?;
+        assert_eq!(t1.lines().count(), 4 * 5000);
+        assert_eq!(t1, ref1, "R1 not in file order");
+        assert_eq!(t2, ref2, "R2 not in file order");
+        let headers = |s: &str| s.lines().step_by(4).map(String::from).collect::<Vec<_>>();
+        assert_eq!(headers(&t1), headers(&t2), "mates unpaired");
+
+        assert!(
+            crate::cli::PipeCommand::try_parse_from(["pipe", "x.cbq", "-T", "2", "-p", "2"])
+                .is_err()
         );
         Ok(())
     }
