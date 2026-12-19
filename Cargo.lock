@@ -118,7 +118,7 @@ dependencies = [
 [[package]]
 name = "binseq"
 version = "0.12.0"
-source = "git+https://github.com/noamteyssier/binseq?branch=dev-0.12.0#a9cc5291579d16b9ee889a1cac070e17c86089b8"
+source = "git+https://github.com/noamteyssier/binseq?branch=dev-0.12.0#a4028200ebf3d665a49d2620ade7ba1da6926336"
 dependencies = [
  "anyhow",
  "bitnuc 0.4.1",
