@@ -49,7 +49,7 @@ struct State {
     done: bool,
     /// The writer stopped early; workers must give up instead of waiting.
     closed: bool,
-    /// A decode thread exited without finishing, so a batch may never arrive.
+    /// A decode thread failed or panicked, so a batch may never arrive.
     /// Batches over the limit are dropped instead of waiting on the gap.
     lost: bool,
 }
@@ -85,7 +85,7 @@ impl<const LIMIT: usize> Queue<LIMIT> {
         }
         if s.lost && full(&s) {
             // Return Ok so the failed thread's error is the one reported.
-            // `reached` catches the truncation if no thread failed.
+            // `run_ordered` still checks every record reached its FIFO.
             return Ok(());
         }
         s.bytes += buf.len();
@@ -114,7 +114,7 @@ impl<const LIMIT: usize> Queue<LIMIT> {
         self.free.lock().unwrap().pop().unwrap_or_default()
     }
 
-    /// A decode thread exited early: stop waiting on space for its batches.
+    /// A decode thread failed: stop waiting on space for its batches.
     fn lose(&self) {
         self.state
             .lock()
@@ -223,6 +223,7 @@ fn grow_pipe(fifo: &File) {
 fn grow_pipe(_: &File) {}
 
 /// Formats each batch into one buffer per channel and queues them.
+#[derive(Clone)]
 pub struct OrderedProcessor {
     queues: Arc<Vec<(Channel, Queue)>>,
     local: Vec<Vec<u8>>,
@@ -230,28 +231,12 @@ pub struct OrderedProcessor {
     batch: Option<(usize, usize)>,
     format: FileFormat,
     fallback: Vec<u8>,
-    /// False for a worker clone until `on_thread_complete`. binseq gives no
-    /// other sign that a worker failed (its error is reported only after
-    /// every worker returns), so dropping an unfinished clone releases the
-    /// queues. BQ also skips `on_thread_complete` for a thread with no records;
-    /// `reached` turns that case into an error, not lost records.
-    finished: bool,
 }
-impl Clone for OrderedProcessor {
-    fn clone(&self) -> Self {
-        Self {
-            queues: self.queues.clone(),
-            local: vec![Vec::new(); self.local.len()],
-            batch: None,
-            format: self.format,
-            fallback: Vec::new(),
-            finished: false,
-        }
-    }
-}
+/// binseq calls `on_thread_error` on a failed worker, but not on one that
+/// panics: release the queues then too, or the others could block forever.
 impl Drop for OrderedProcessor {
     fn drop(&mut self) {
-        if !self.finished {
+        if std::thread::panicking() {
             self.queues.iter().for_each(|(_, q)| q.lose());
         }
     }
@@ -268,7 +253,6 @@ impl OrderedProcessor {
             batch: None,
             format,
             fallback: Vec::new(),
-            finished: true, // the template, never a worker
         }
     }
 
@@ -310,9 +294,9 @@ impl ParallelProcessor for OrderedProcessor {
         Ok(())
     }
 
-    fn on_thread_complete(&mut self) -> binseq::Result<()> {
-        self.finished = true;
-        Ok(())
+    /// Its batch will never arrive: stop the others waiting on the gap.
+    fn on_thread_error(&mut self, _err: &binseq::Error) {
+        self.queues.iter().for_each(|(_, q)| q.lose());
     }
 }
 
@@ -358,14 +342,21 @@ mod tests {
         });
         assert!(!queue.reached(3));
 
-        // Only an unfinished worker clone counts as lost.
-        let proc = OrderedProcessor::new(&[None], &(0..1), FileFormat::Fastq);
-        let mut done = proc.clone();
-        done.on_thread_complete().unwrap();
-        drop(done);
+        // A failed or panicking worker loses the queues; a finished one does not.
         let lost = |p: &OrderedProcessor| p.queues()[0].1.state.lock().unwrap().lost;
-        assert!(!lost(&proc));
+        let new = || OrderedProcessor::new(&[None], &(0..1), FileFormat::Fastq);
+        let proc = new();
         drop(proc.clone());
+        assert!(!lost(&proc));
+        proc.clone()
+            .on_thread_error(&std::io::Error::other("x").into());
+        assert!(lost(&proc));
+        let proc = new();
+        let worker = proc.clone();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _worker = worker;
+            panic!("decode bug");
+        }));
         assert!(lost(&proc));
     }
 
