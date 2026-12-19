@@ -67,7 +67,7 @@ pub fn encode_collection(
         builder = settle_codecs(builder, |w| sample_collection(&mut collection, w))?;
     }
     let writer = builder.build(ohandle)?;
-    let mut processor = Encoder::new(writer)?;
+    let mut processor = Encoder::new(writer)?.ordered(config.ordered);
     process_collection(collection, &mut processor, config.threads)?;
     finish(&mut processor)
 }
@@ -234,7 +234,8 @@ pub fn encode_htslib(
     // ponytail: no codec sample here (htslib readers cannot rewind), so with `--quality-codec
     // auto` each thread trials its own first block; sample via a second reader if it matters.
     let writer = builder.build(ohandle)?;
-    let mut processor = HtslibEncoder::new(Encoder::new(writer)?, keep_tags);
+    let mut processor =
+        HtslibEncoder::new(Encoder::new(writer)?.ordered(config.ordered), keep_tags);
     if paired {
         reader.process_parallel_interleaved(&mut processor, config.threads)
     } else {

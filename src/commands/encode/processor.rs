@@ -45,6 +45,11 @@ pub struct Encoder<W: Write + Send> {
     count: Arc<AtomicUsize>,
     /// Global skip count for the encoder.
     skip: Arc<AtomicUsize>,
+
+    /// Whether records are written in input order
+    pub(super) ordered: bool,
+    /// Turn of the cbq block `t_writer` still has to compress (ordered only)
+    pending: Option<binseq::cbq::DeferredTurn>,
 }
 impl<W: Write + Send> Clone for Encoder<W> {
     fn clone(&self) -> Self {
@@ -55,6 +60,8 @@ impl<W: Write + Send> Clone for Encoder<W> {
             writer: self.writer.clone(),
             count: self.count.clone(),
             skip: self.skip.clone(),
+            ordered: self.ordered,
+            pending: None,
         }
     }
 }
@@ -68,7 +75,16 @@ impl<W: Write + Send> Encoder<W> {
             t_skip: 0,
             count: Arc::new(AtomicUsize::new(0)),
             skip: Arc::new(AtomicUsize::new(0)),
+            ordered: false,
+            pending: None,
         })
+    }
+
+    /// Write records in input order (paraseq input only).
+    #[must_use]
+    pub fn ordered(mut self, ordered: bool) -> Self {
+        self.ordered = ordered;
+        self
     }
 
     /// Push a record into the thread-local writer, counting it as written or skipped.
@@ -95,13 +111,33 @@ impl<W: Write + Send> Encoder<W> {
         self.skip.fetch_add(self.t_skip, Ordering::Relaxed);
         self.t_count = 0;
         self.t_skip = 0;
-        self.writer
-            .lock()
-            .unwrap()
-            .ingest_completed(&mut self.t_writer)
+        let mut writer = self.writer.lock().unwrap();
+        match (&mut *writer, &mut self.t_writer) {
+            // runs in batch order: only move records here, compress in `batch_released`
+            (BinseqWriter::Cbq(w), BinseqWriter::Cbq(t)) if self.ordered => {
+                self.pending = w.ingest_deferred(t)?;
+                Ok(())
+            }
+            (w, t) if self.ordered => w.ingest(t),
+            (w, t) => w.ingest_completed(t),
+        }
+    }
+
+    /// Compresses the block `batch_complete` handed this thread, off the writer's lock and
+    /// after later batches were let through, and hands it back to be written in turn.
+    pub(super) fn batch_released(&mut self) -> binseq::Result<()> {
+        let (Some(turn), BinseqWriter::Cbq(t)) = (self.pending.take(), &mut self.t_writer) else {
+            return Ok(());
+        };
+        t.flush()?;
+        match &mut *self.writer.lock().unwrap() {
+            BinseqWriter::Cbq(w) => w.submit(turn, t),
+            _ => unreachable!("pending turns come from cbq writers"),
+        }
     }
 
     pub(super) fn thread_complete(&mut self) -> binseq::Result<()> {
+        self.batch_released()?;
         self.writer.lock().unwrap().ingest(&mut self.t_writer)
     }
 
@@ -127,6 +163,13 @@ impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> 
         self.batch_complete()
             .map_err(IntoParaseqError::into_paraseq_error)
     }
+    fn on_batch_released(&mut self) -> paraseq::Result<()> {
+        self.batch_released()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn requires_ordering(&self) -> bool {
+        self.ordered
+    }
     fn on_thread_complete(&mut self) -> paraseq::Result<()> {
         self.thread_complete()
             .map_err(IntoParaseqError::into_paraseq_error)
@@ -142,6 +185,13 @@ impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encod
         self.batch_complete()
             .map_err(IntoParaseqError::into_paraseq_error)
     }
+    fn on_batch_released(&mut self) -> paraseq::Result<()> {
+        self.batch_released()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn requires_ordering(&self) -> bool {
+        self.ordered
+    }
     fn on_thread_complete(&mut self) -> paraseq::Result<()> {
         self.thread_complete()
             .map_err(IntoParaseqError::into_paraseq_error)
@@ -155,6 +205,13 @@ impl<W: Write + Send, Rf: paraseq::Record> MultiParallelProcessor<Rf> for Encode
     fn on_batch_complete(&mut self) -> paraseq::Result<()> {
         self.batch_complete()
             .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn on_batch_released(&mut self) -> paraseq::Result<()> {
+        self.batch_released()
+            .map_err(IntoParaseqError::into_paraseq_error)
+    }
+    fn requires_ordering(&self) -> bool {
+        self.ordered
     }
     fn on_thread_complete(&mut self) -> paraseq::Result<()> {
         self.thread_complete()
