@@ -133,6 +133,18 @@ pub fn record_fields(reader: &BinseqReader) -> [bool; 3] {
     }
 }
 
+/// Whether any record of `reader` may have tags (a stream cannot tell in advance).
+pub fn has_tags(reader: &BinseqReader) -> bool {
+    match reader {
+        // an unreadable header counts as a yes: reading the records reports the error
+        BinseqReader::Cbq(r) => r
+            .iter_block_headers()
+            .any(|b| b.map_or(true, |b| b.get(cbq::Attribute::Tags).is_some())),
+        BinseqReader::CbqStream(_) => true,
+        _ => false,
+    }
+}
+
 /// The metadata entries of `reader`, in order (none for BQ/VBQ).
 pub fn reader_metadata(reader: &BinseqReader) -> Vec<(String, String)> {
     reader
@@ -245,6 +257,9 @@ pub fn with_slices<'a, T>(
 /// Metadata key naming a file's segments, comma-separated in order (e.g. `R1,R2,I1`).
 pub const SEGMENTS_KEY: &str = "segments";
 
+/// Metadata key of the `@RG`, `@PG` and `@CO` lines of a SAM header, newline-separated.
+pub const SAM_HEADER_KEY: &str = "sam_header";
+
 /// Names of the segments of `reader`'s records, for output file names: the
 /// [`SEGMENTS_KEY`] metadata entry when it is valid, else `R1`..`RN`.
 pub fn segment_labels(reader: &BinseqReader) -> Vec<String> {
@@ -299,8 +314,8 @@ pub fn with_segments<'a, T>(
     }
 }
 
-/// Calls `f` with a [`SequencingRecord`] copy of `r`: every segment, its flag, and its
-/// qualities when it has them.
+/// Calls `f` with a [`SequencingRecord`] copy of `r`: every segment, its flag, its tags,
+/// and its qualities when it has them.
 pub fn copy_record<R: BinseqRecord, T>(r: &R, f: impl FnOnce(SequencingRecord<'_>) -> T) -> T {
     let qual = r.has_quality();
     let seg = |i| {
@@ -308,7 +323,9 @@ pub fn copy_record<R: BinseqRecord, T>(r: &R, f: impl FnOnce(SequencingRecord<'_
             .opt_qual(qual.then(|| r.seg_qual(i)))
             .header(r.seg_header(i))
     };
-    with_segments(r.num_segments(), seg, r.flag(), f)
+    with_segments(r.num_segments(), seg, r.flag(), |rec| {
+        f(rec.tags(r.tags().as_bytes()))
+    })
 }
 
 #[derive(Clone, Copy, Default, Debug, clap::ValueEnum)]

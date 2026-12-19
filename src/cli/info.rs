@@ -20,6 +20,10 @@ pub struct InfoOpts {
     /// What to print for each input
     #[clap(long, value_enum, default_value = "summary")]
     pub view: InfoView,
+
+    /// Number of threads for scanning cbq block headers (0 = all CPUs)
+    #[clap(short = 'T', long, default_value_t = 0)]
+    pub threads: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -31,7 +35,7 @@ pub enum InfoView {
     /// File metadata as a JSON array (one object per input)
     Json,
     /// The metadata entries, one `KEY=VALUE` per line (cbq; prefixed `<path>\t` for
-    /// several inputs)
+    /// several inputs). A newline in a value is printed as `\n`
     Meta,
     /// The block index (vbq/cbq; bq files have no index)
     Index,

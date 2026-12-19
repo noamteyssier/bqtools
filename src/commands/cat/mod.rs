@@ -1,4 +1,5 @@
 use std::{
+    collections::{BTreeSet, HashSet},
     fs::File,
     io::{self, Seek, SeekFrom, Write},
 };
@@ -13,6 +14,7 @@ use crate::{
         encode::processor::Encoder,
         utils::{
             cbq_builder, reader_metadata, record_fields, settle_from_file, warn_deprecated_write,
+            SAM_HEADER_KEY,
         },
     },
 };
@@ -29,11 +31,57 @@ fn same_header<H: PartialEq>(paths: &[String], get: impl Fn(&str) -> Result<H>) 
     Ok(first)
 }
 
+/// Merges the SAM header lines of several inputs: the first's, then those each other input
+/// adds. When two lines of a type share an `ID`, or two inputs have different `@HD` lines,
+/// the first is kept, with a warning.
+fn merge_sam_headers<'a>(headers: impl Iterator<Item = &'a str>) -> String {
+    let (mut seen, mut ids) = (HashSet::new(), HashSet::new());
+    let (mut merged, mut dropped) = (Vec::new(), BTreeSet::new());
+    for header in headers {
+        // compare with earlier inputs only: an input may repeat a comment
+        let new: Vec<_> = header.lines().filter(|l| !seen.contains(l)).collect();
+        for line in new {
+            seen.insert(line);
+            let mut fields = line.split('\t');
+            let kind = fields.next().filter(|k| *k != "@CO");
+            let id = match kind {
+                Some("@HD") => Some(("@HD", "")), // one per header
+                kind => kind.zip(fields.find(|f| f.starts_with("ID:"))),
+            };
+            match id.filter(|id| !ids.insert(*id)) {
+                Some((kind, id)) => _ = dropped.insert(format!("{kind} {id}").trim().to_string()),
+                None => merged.push(line),
+            }
+        }
+    }
+    if !dropped.is_empty() {
+        let dropped: Vec<_> = dropped.into_iter().collect();
+        warn!(
+            "Inputs differ on SAM header lines {}; kept the first of each",
+            dropped.join(", ")
+        );
+    }
+    // `@HD` comes first, even when the first input has none
+    merged.sort_by_key(|l| !l.starts_with("@HD\t"));
+    merged.join("\n")
+}
+
 /// The metadata entries every input stores with the same value, in the first input's
-/// order; warns once about each entry dropped.
+/// order; warns once about each entry dropped. SAM headers are merged instead.
 fn shared_metadata(readers: &[BinseqReader]) -> Vec<(String, String)> {
-    let all: Vec<_> = readers.iter().map(reader_metadata).collect();
-    let mut seen = std::collections::HashSet::new();
+    let mut all: Vec<_> = readers.iter().map(reader_metadata).collect();
+    let is_header = |entry: &&(String, String)| entry.0 == SAM_HEADER_KEY;
+    let headers: Vec<_> = all.iter().flatten().filter(is_header).collect();
+    if !headers.is_empty() {
+        let merged = merge_sam_headers(headers.iter().map(|(_, v)| v.as_str()));
+        for entries in &mut all {
+            match entries.iter_mut().find(|(k, _)| k == SAM_HEADER_KEY) {
+                Some(entry) => entry.1.clone_from(&merged),
+                None => entries.push((SAM_HEADER_KEY.to_string(), merged.clone())),
+            }
+        }
+    }
+    let mut seen = HashSet::new();
     let (shared, dropped): (Vec<_>, Vec<_>) = all
         .iter()
         .flatten()

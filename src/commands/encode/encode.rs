@@ -196,9 +196,17 @@ pub fn encode_htslib(
     config: &BinseqConfig,
     paired: bool,
 ) -> Result<(usize, usize)> {
-    use super::utils::get_sequence_len_htslib;
+    use super::{
+        htslib::{header_lines, HtslibEncoder},
+        utils::get_sequence_len_htslib,
+    };
+    use crate::commands::utils::SAM_HEADER_KEY;
     use anyhow::Context;
-    use paraseq::{htslib, prelude::*};
+    use paraseq::{
+        htslib,
+        prelude::*,
+        rust_htslib::bam::{self, Read},
+    };
 
     let ohandle = match_output(opath)?;
     let mut builder = builder(mode, config).segments(1 + u8::from(paired));
@@ -210,15 +218,28 @@ pub fn encode_htslib(
         let (slen, xlen) = get_sequence_len_htslib(inpath, paired)?;
         builder = builder.slen(slen).xlen(xlen);
     }
-    let reader = htslib::Reader::from_optional_path(inpath)?;
+    let reader = match inpath {
+        Some(path) => bam::Reader::from_path(path)?,
+        None => bam::Reader::from_stdin()?,
+    };
+    let keep_tags = config.tags && matches!(mode, BinseqMode::Cbq);
+    // a `--meta` entry of the same key wins
+    if keep_tags && config.metadata.iter().all(|(k, _)| k != SAM_HEADER_KEY) {
+        let lines = header_lines(reader.header().as_bytes());
+        if !lines.is_empty() {
+            builder = builder.metadata(SAM_HEADER_KEY, lines);
+        }
+    }
+    let reader = htslib::Reader::from_reader(reader);
     // ponytail: no codec sample here (htslib readers cannot rewind), so with `--quality-codec
     // auto` each thread trials its own first block; sample via a second reader if it matters.
     let writer = builder.build(ohandle)?;
-    let mut processor = Encoder::new(writer)?;
+    let mut processor = HtslibEncoder::new(Encoder::new(writer)?, keep_tags);
     if paired {
         reader.process_parallel_interleaved(&mut processor, config.threads)
     } else {
         reader.process_parallel(&mut processor, config.threads)
     }?;
-    finish(&mut processor)
+    processor.warn_conflicts();
+    finish(&mut processor.inner)
 }

@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::{
     cli::{InputBinseq, VerifyCommand, VerifyOptions},
-    commands::utils::{record_fields, segment_labels},
+    commands::utils::{has_tags, record_fields, segment_labels},
 };
 use processor::{FieldMask, VerifyProcessor};
 
@@ -17,11 +17,12 @@ fn field_mask(opts: &VerifyOptions) -> Result<FieldMask> {
         qual: !opts.skip_qual,
         headers: !opts.skip_headers,
         flags: !opts.skip_flags,
+        tags: !opts.skip_tags,
     };
-    if !(fields.seq || fields.qual || fields.headers || fields.flags) {
+    if !fields.any() {
         bail!(
             "At least one field must be included in the checksum \
-             (seq, qual, headers, flags cannot all be skipped)"
+             (seq, qual, headers, flags, tags cannot all be skipped)"
         );
     }
     Ok(fields)
@@ -33,6 +34,7 @@ fn field_labels(f: FieldMask) -> Vec<&'static str> {
         ("qual", f.qual),
         ("headers", f.headers),
         ("flags", f.flags),
+        ("tags", f.tags),
     ]
     .into_iter()
     .filter(|&(_, on)| on)
@@ -66,7 +68,8 @@ fn compute(args: &VerifyCommand, path: &str) -> Result<VerifyReport> {
     fields.headers &= stored_headers;
     fields.qual &= stored_qual;
     fields.flags &= stored_flags;
-    if !(fields.seq || fields.qual || fields.headers || fields.flags) {
+    fields.tags = fields.tags && has_tags(&reader);
+    if !fields.any() {
         bail!(
             "`{path}` stores none of the selected fields; the checksum would be computed over no fields"
         );
@@ -321,6 +324,7 @@ mod tests {
             "--skip-qual",
             "--skip-headers",
             "--skip-flags",
+            "--skip-tags",
         ])
         .unwrap();
         assert!(super::field_mask(&cmd.opts).is_err());
