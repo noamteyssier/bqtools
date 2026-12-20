@@ -21,6 +21,9 @@ bqtools grep reads.cbq ACGTACGT "AG(TTTT|CCCC)A" --or-logic
 
 # records without a match
 bqtools grep reads.cbq ACGTACGT -v -o nomatch.fastq.gz
+
+# matches as a new cbq file (whole records, metadata kept; --meta KEY=VALUE to set entries)
+bqtools grep reads.cbq ACGTACGT -o hits.cbq
 ```
 
 ## Target a segment or region

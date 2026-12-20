@@ -13,13 +13,15 @@ use crate::{
     commands::grep::{Pattern, PatternSets, SimpleRange, Target},
 };
 
-use super::{InputBinseq, OutputFile};
+use super::{InputBinseq, MetaOverrides, OutputFile};
 
 /// Search a BINSEQ file for regex, fixed-string, or fuzzy patterns.
 ///
 /// Matching records are written as FASTQ, FASTA, or TSV (FASTQ on stdout by
 /// default, FASTA for files without qualities), or only counted with `-C`,
-/// `-F`, or `-P`.
+/// `-F`, or `-P`. An `-o` ending in `.cbq` writes the matching records, all
+/// segments, to a cbq file from any input; `.bq`/`.vbq` (deprecated) need
+/// input of that mode.
 #[derive(Parser, Debug)]
 pub struct GrepCommand {
     #[clap(flatten)]
@@ -30,6 +32,9 @@ pub struct GrepCommand {
 
     #[clap(flatten)]
     pub grep: GrepArgs,
+
+    #[clap(flatten)]
+    pub meta: MetaOverrides,
 }
 impl GrepCommand {
     pub fn should_color(&self) -> bool {

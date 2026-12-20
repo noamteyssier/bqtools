@@ -2,9 +2,11 @@ use crate::{
     cli::FileFormat,
     commands::{
         decode::{Batch, SplitWriter},
+        encode::processor::Encoder,
         grep::{Engine, SimpleRange, Spans},
         utils::with_slices,
     },
+    types::BoxedWriter,
 };
 use binseq::prelude::*;
 use fixedbitset::FixedBitSet;
@@ -125,6 +127,22 @@ impl FilterProcessor {
         self.engine.hit(seqs, &mut self.bits, Some(&mut self.spans));
         self.spans.shift(self.range.offset());
     }
+    /// Whether `record` is selected, counting it toward the totals.
+    fn select<B: BinseqRecord>(&mut self, record: &B) -> bool {
+        self.local_total += 1;
+        let (range, header) = (self.range, self.header);
+        let get = |i| {
+            if header {
+                record.seg_header(i)
+            } else {
+                range.slice(record.seg_seq(i))
+            }
+        };
+        let found = with_slices(record.num_segments(), get, |seqs| self.pattern_match(seqs));
+        self.local_count += usize::from(found);
+        found
+    }
+
     pub fn pprint_counts(&self) {
         let count = self.global_count.load(Ordering::Relaxed);
         if self.frac {
@@ -144,21 +162,7 @@ impl FilterProcessor {
 
 impl ParallelProcessor for FilterProcessor {
     fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
-        self.local_total += 1;
-
-        let (range, header) = (self.range, self.header);
-        let get = |i| {
-            if header {
-                record.seg_header(i)
-            } else {
-                range.slice(record.seg_seq(i))
-            }
-        };
-        if !with_slices(record.num_segments(), get, |seqs| self.pattern_match(seqs)) {
-            return Ok(());
-        }
-        self.local_count += 1;
-        if self.count {
+        if !self.select(&record) || self.count {
             // No further processing needed
             return Ok(());
         }
@@ -188,5 +192,27 @@ impl ParallelProcessor for FilterProcessor {
             .fetch_add(std::mem::take(&mut self.local_total), Ordering::Relaxed);
 
         Ok(())
+    }
+}
+
+/// Writes the records a [`FilterProcessor`] (built with `count` set) selects as BINSEQ.
+#[derive(Clone)]
+pub struct FilterEncoder {
+    pub filter: FilterProcessor,
+    pub inner: Encoder<BoxedWriter>,
+}
+impl ParallelProcessor for FilterEncoder {
+    fn process_record<B: BinseqRecord>(&mut self, record: B) -> binseq::Result<()> {
+        if self.filter.select(&record) {
+            self.inner.process_record(record)?;
+        }
+        Ok(())
+    }
+    fn on_batch_complete(&mut self) -> binseq::Result<()> {
+        self.filter.on_batch_complete()?;
+        self.inner.on_batch_complete()
+    }
+    fn on_thread_complete(&mut self) -> binseq::Result<()> {
+        self.inner.on_thread_complete()
     }
 }
