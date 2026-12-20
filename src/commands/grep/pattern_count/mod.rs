@@ -371,10 +371,11 @@ mod pattern_count_tests {
         )
         .unwrap();
 
-        // A single N substituted for an A is within edit distance 1, and would
+        // A single N in the middle of the A-run is within edit distance 1 (and no
+        // N-free alignment is, unlike an N at the run edge), and would
         // pass the default k/pattern_len threshold (1/8), but max_n_frac=0.0
         // should reject any match containing an N.
-        let primary_with_n = b"GGGGAAAAAAANTTTT";
+        let primary_with_n = b"GGGGAAAANAAATTTT";
         let mut counts = vec![0; counter.num_patterns()];
         counter.count_patterns(&[primary_with_n, b""], &mut counts);
         assert_eq!(
