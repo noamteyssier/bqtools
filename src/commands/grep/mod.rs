@@ -15,18 +15,16 @@ use crate::{
     cli::{output_mode, BinseqMode, FileFormat, GrepCommand},
     commands::{
         decode::SplitWriter,
-        utils::{builder_from_reader, record_fields, segment_labels},
+        utils::{builder_from_reader, kept_segments, record_fields, segment_labels},
     },
 };
 
 use anyhow::Result;
 use binseq::{cbq, prelude::*};
 
-/// Every pattern with its target segments, restricted to the `--seg`
-/// selection `mask`. `labels` names the file's segments.
-fn load_patterns(args: &GrepCommand, labels: &[String], mask: &[bool]) -> Result<PatternSets> {
+/// Every pattern with its target segments; `labels` names the file's segments.
+fn load_patterns(args: &GrepCommand, labels: &[String]) -> Result<PatternSets> {
     let mut patterns = args.grep.pattern_sets(labels)?;
-    patterns.restrict(mask)?;
     if args.grep.rc {
         patterns.reverse_complement()?;
     }
@@ -123,7 +121,7 @@ fn run_grep(
     Ok(())
 }
 
-/// Writes the matching records, whole, to the BINSEQ file at `-o`.
+/// Writes the matching records (their `mask` segments) to the BINSEQ file at `-o`.
 fn run_binseq(
     args: &GrepCommand,
     reader: BinseqReader,
@@ -132,8 +130,16 @@ fn run_binseq(
     range: std::ops::Range<usize>,
 ) -> Result<()> {
     let path = args.output.output.as_deref();
-    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path), &args.meta)?
-        .build(match_output(path)?)?;
+    let keep = kept_segments(&mask);
+    let mode = output_mode(path);
+    let writer = builder_from_reader(
+        &reader,
+        args.input.path(),
+        mode,
+        &args.meta,
+        keep.as_deref(),
+    )?
+    .build(match_output(path)?)?;
     // the filter only selects (count mode, nothing written); `Encoder` writes
     let sink = SplitWriter::Interleaved {
         inner: Box::new(std::io::sink()),
@@ -141,7 +147,7 @@ fn run_binseq(
     let filter = filter_processor(args, sink, FileFormat::Fastq, patterns, mask, true)?;
     let mut proc = FilterEncoder {
         filter,
-        inner: Encoder::new(writer)?,
+        inner: Encoder::new(writer)?.keep(keep),
     };
     crate::commands::utils::process(reader, proc.clone(), args.output.threads(), range)?;
     proc.inner.finish()?;
@@ -167,7 +173,7 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     count_only_decode(args, &mut reader);
     let labels = segment_labels(&reader);
     let mask = args.output.seg.mask(&labels)?;
-    let patterns = load_patterns(args, &labels, &mask)?;
+    let patterns = load_patterns(args, &labels)?;
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, &patterns, range);
     }
@@ -221,6 +227,40 @@ mod tests {
         let cmd = crate::cli::GrepCommand::try_parse_from(args)?;
         super::run(&cmd)?;
         count_fastx_records(out_tmp.path())
+    }
+
+    /// `-t 1` searches like a `1:` prefix; `-s` never changes what matches.
+    #[test]
+    fn test_grep_target_and_seg() -> Result<()> {
+        let (r1, r2) = (write_fastx().call()?, write_fastx().call()?);
+        let bq = NamedTempFile::with_suffix(".cbq")?;
+        let bq = bq.path().to_str().unwrap();
+        let cmd = crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            r1.path().to_str().unwrap(),
+            r2.path().to_str().unwrap(),
+            "-o",
+            bq,
+        ])?;
+        crate::commands::encode::run(&cmd)?;
+        let count = |args: &[&str]| -> Result<usize> {
+            let out = NamedTempFile::with_suffix(".fastq")?;
+            let argv = ["grep", bq, "-o", out.path().to_str().unwrap()];
+            super::run(&crate::cli::GrepCommand::try_parse_from(
+                argv.iter().chain(args),
+            )?)?;
+            count_fastx_records(out.path())
+        };
+        let in_r1 = count(&["-e", "1:ACGTA"])?;
+        assert_eq!(count(&["ACGTA", "-t", "1"])?, in_r1);
+        let anywhere = count(&["ACGTA"])?;
+        assert!(anywhere > in_r1, "{anywhere} vs {in_r1}");
+        // interleaved output has two FASTQ records per match, `-s 2` one; it still
+        // searches both segments
+        assert_eq!(count(&["ACGTA", "-s", "2"])? * 2, anywhere);
+        // explicit SEG: wins over -t
+        assert_eq!(count(&["-e", "1:ACGTA", "-t", "2"])?, in_r1);
+        Ok(())
     }
 
     /// `-o out.cbq` writes the same records the FASTQ output holds, from any input mode.

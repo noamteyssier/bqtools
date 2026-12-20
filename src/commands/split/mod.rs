@@ -8,7 +8,7 @@ use crate::{
     cli::{BinseqMode, SplitCommand},
     commands::{
         grep::{Engine, PatternSets},
-        utils::{builder_from_reader, segment_labels},
+        utils::{builder_from_reader, kept_segments, segment_labels},
     },
 };
 
@@ -61,10 +61,18 @@ fn build_splitter(args: &SplitCommand, labels: &[String]) -> Result<Splitter> {
 pub fn run(args: &SplitCommand) -> Result<()> {
     let reader = args.input.reader()?;
     let range = args.input.range(reader.num_records()?)?;
-    let splitter = build_splitter(args, &segment_labels(&reader))?;
-    let builder = builder_from_reader(&reader, args.input.path(), BinseqMode::Cbq, &args.meta)?;
+    let labels = segment_labels(&reader);
+    let splitter = build_splitter(args, &labels)?;
+    let keep = kept_segments(&args.split.seg.mask(&labels)?);
+    let builder = builder_from_reader(
+        &reader,
+        args.input.path(),
+        BinseqMode::Cbq,
+        &args.meta,
+        keep.as_deref(),
+    )?;
     std::fs::create_dir_all(&args.split.outdir)?;
-    let mut proc = SplitProcessor::new(splitter, &builder, args)?;
+    let mut proc = SplitProcessor::new(splitter, &builder, args, keep)?;
     reader.process_parallel_range(proc.clone(), args.split.threads, range)?;
     proc.finish()?;
     if !args.split.quiet {

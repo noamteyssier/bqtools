@@ -32,6 +32,9 @@ pub struct Encoder<W: Write + Send> {
     pub(super) ordered: bool,
     /// Turn of the cbq block `t_writer` still has to compress (ordered only)
     pending: Option<binseq::cbq::DeferredTurn>,
+
+    /// Segments of each BINSEQ record to write (`None`: every one)
+    keep: Option<Arc<[usize]>>,
 }
 impl<W: Write + Send> Clone for Encoder<W> {
     fn clone(&self) -> Self {
@@ -40,6 +43,7 @@ impl<W: Write + Send> Clone for Encoder<W> {
             writer: self.writer.clone(),
             ordered: self.ordered,
             pending: None,
+            keep: self.keep.clone(),
         }
     }
 }
@@ -51,7 +55,15 @@ impl<W: Write + Send> Encoder<W> {
             t_writer,
             ordered: false,
             pending: None,
+            keep: None,
         })
+    }
+
+    /// Write only these segments of each BINSEQ record (`None`: every one).
+    #[must_use]
+    pub fn keep(mut self, keep: Option<Arc<[usize]>>) -> Self {
+        self.keep = keep;
+        self
     }
 
     /// Write records in input order (paraseq input only).
@@ -114,7 +126,8 @@ impl<W: Write + Send> Encoder<W> {
 
 impl<W: Write + Send> binseq::ParallelProcessor for Encoder<W> {
     fn process_record<R: binseq::BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
-        copy_record(&record, |rec| self.push(&rec))
+        let keep = self.keep.clone();
+        copy_record(&record, keep.as_deref(), |rec| self.push(&rec))
     }
     fn on_batch_complete(&mut self) -> binseq::Result<()> {
         self.batch_complete()

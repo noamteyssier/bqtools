@@ -13,15 +13,15 @@ use crate::{
     commands::grep::{Pattern, PatternSets, SimpleRange, Target},
 };
 
-use super::{InputBinseq, MetaOverrides, OutputFile};
+use super::{InputBinseq, MetaOverrides, OutputFile, SegmentSelect};
 
 /// Search a BINSEQ file for regex, fixed-string, or fuzzy patterns.
 ///
 /// Matching records are written as FASTQ, FASTA, or TSV (FASTQ on stdout by
 /// default, FASTA for files without qualities), or only counted with `-C`,
-/// `-F`, or `-P`. An `-o` ending in `.cbq` writes the matching records, all
-/// segments, to a cbq file from any input; `.bq`/`.vbq` (deprecated) need
-/// input of that mode.
+/// `-F`, or `-P`. An `-o` ending in `.cbq` writes the matching records to a
+/// cbq file from any input; `.bq`/`.vbq` (deprecated) need input of that mode.
+/// `-t` chooses the segments searched, `-s` the segments written.
 #[derive(Parser, Debug)]
 pub struct GrepCommand {
     #[clap(flatten)]
@@ -61,7 +61,7 @@ pub struct GrepArgs {
     #[clap(short = 'e', long, value_name = "SEG:PATTERN", value_parser = parse_targeted)]
     pub pattern: Vec<(Vec<SegRef>, String)>,
 
-    /// Pattern(s) to search for in any segment
+    /// Pattern(s) to search for in any segment (or the `--target` ones)
     ///
     /// Multiple patterns are combined with AND logic unless `--or-logic` is set.
     #[clap(value_name = "PATTERN")]
@@ -176,7 +176,10 @@ impl GrepArgs {
             let target = Target::Segments(SegRef::resolve_all(refs, labels)?);
             sets.add(target, [Pattern::new(pattern)]);
         }
-        sets.add(Target::Any, self.reg.iter().map(Pattern::new));
+        sets.add(
+            self.file_args.target(labels)?,
+            self.reg.iter().map(Pattern::new),
+        );
         for set in self.file_args.load_all_patterns(labels)?.0 {
             sets.add(set.target, set.patterns);
         }
@@ -276,7 +279,7 @@ mod max_n_frac_tests {
 #[derive(Parser, Debug)]
 #[clap(next_help_heading = "PATTERN FILE OPTIONS")]
 pub struct PatternFileArgs {
-    /// File of patterns to search for in any segment
+    /// File of patterns to search for in any segment (or the `--target` ones)
     ///
     /// Accepts a plain text file (one pattern per line), a FASTA file
     /// (sequences are used as patterns), or TSV (alias / pattern).
@@ -291,6 +294,15 @@ pub struct PatternFileArgs {
     /// them, as in `--pattern`. Accepts the same formats as `--file`.
     #[clap(long = "seg-file", value_name = "SEG:PATH", value_parser = parse_targeted)]
     pub seg_file: Vec<(Vec<SegRef>, String)>,
+
+    /// Segment(s) searched by patterns that name none: `all`, or a comma-separated list
+    ///
+    /// Applies to positional and `--file` patterns; `SEG:` patterns (`-e`,
+    /// `--seg-file`) keep their own segments. Segments are 1-based indices or
+    /// names from the file's `segments` metadata, e.g. `-t 1`, `-t I1`. Does not
+    /// change which segments are written (`-s`).
+    #[clap(short = 't', long, value_name = "SEGS", default_value = "all")]
+    pub target: SegmentSelect,
 }
 
 impl PatternFileArgs {
@@ -386,9 +398,20 @@ impl PatternFileArgs {
             sets.add(target, Self::load_patterns(path)?);
         }
         if let Some(path) = &self.file {
-            sets.add(Target::Any, Self::load_patterns(path)?);
+            sets.add(self.target(labels)?, Self::load_patterns(path)?);
         }
         Ok(sets)
+    }
+
+    /// Where patterns without a `SEG:` prefix are searched (`--target`).
+    pub fn target(&self, labels: &[String]) -> Result<Target> {
+        if self.target.is_all() {
+            return Ok(Target::Any);
+        }
+        let mask = self.target.mask(labels)?;
+        Ok(Target::Segments(
+            (0..mask.len()).filter(|&i| mask[i]).collect(),
+        ))
     }
 }
 

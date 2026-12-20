@@ -68,27 +68,31 @@ pub fn builder_from_reader(
     path: &str,
     mode: BinseqMode,
     meta: &MetaOverrides,
+    keep: Option<&[usize]>,
 ) -> Result<BinseqWriterBuilder> {
     warn_deprecated_write(mode);
-    meta.check(Some(mode), reader.num_segments())?;
+    meta.check(
+        Some(mode),
+        keep.map_or(reader.num_segments(), <[usize]>::len),
+    )?;
     Ok(match (reader, mode) {
         // ponytail: codecs are settled from a second read of the input; buffer the
         // stream's first records if writing BINSEQ from stdin is needed
         (BinseqReader::CbqStream(_), _) => {
             anyhow::bail!("writing BINSEQ output needs a file input, not a stream")
         }
+        (_, BinseqMode::Bq | BinseqMode::Vbq) if keep.is_some() => {
+            anyhow::bail!("`--seg` needs cbq output (e.g. `-o out.cbq`)")
+        }
         #[allow(deprecated)]
         (BinseqReader::Bq(r), BinseqMode::Bq) => BinseqWriterBuilder::from_bq_header(r.header()),
         #[allow(deprecated)]
         (BinseqReader::Vbq(r), BinseqMode::Vbq) => BinseqWriterBuilder::from_vbq_header(r.header()),
-        (_, BinseqMode::Cbq) => settle_from_file(
-            cbq_builder(
-                reader,
-                record_fields(reader),
-                &meta.apply(reader_metadata(reader)),
-            ),
-            path,
-        )?,
+        (_, BinseqMode::Cbq) => {
+            let metadata = kept_names(reader_metadata(reader), &segment_labels(reader), keep);
+            let builder = cbq_builder(reader, record_fields(reader), &meta.apply(metadata), keep);
+            settle_from_file(builder, path, keep)?
+        }
         (_, mode) => anyhow::bail!(
             "writing {} needs {} input; write CBQ instead (e.g. `-o out.cbq`)",
             mode.name(),
@@ -97,9 +101,42 @@ pub fn builder_from_reader(
     })
 }
 
-/// Fixes the CBQ codecs of `builder` from the first records of the BINSEQ file at `path`.
-pub fn settle_from_file(builder: BinseqWriterBuilder, path: &str) -> Result<BinseqWriterBuilder> {
-    settle_codecs(builder, |w| sample_binseq(path, w))
+/// Fixes the CBQ codecs of `builder` from the first records of the BINSEQ file at `path`
+/// (their `keep` segments).
+pub fn settle_from_file(
+    builder: BinseqWriterBuilder,
+    path: &str,
+    keep: Option<&[usize]>,
+) -> Result<BinseqWriterBuilder> {
+    settle_codecs(builder, |w| sample_binseq(path, w, keep))
+}
+
+/// The segments `mask` selects (0-based), or `None` when it selects every one.
+pub fn kept_segments(mask: &[bool]) -> Option<Arc<[usize]>> {
+    if mask.iter().all(|&m| m) {
+        return None;
+    }
+    Some((0..mask.len()).filter(|&i| mask[i]).collect())
+}
+
+/// `metadata` with its [`SEGMENTS_KEY`] entry naming only the `keep` segments (by their
+/// `labels`), when not every segment is kept.
+pub fn kept_names(
+    mut metadata: Vec<(String, String)>,
+    labels: &[String],
+    keep: Option<&[usize]>,
+) -> Vec<(String, String)> {
+    let Some(keep) = keep else {
+        return metadata;
+    };
+    let names = keep
+        .iter()
+        .map(|&i| labels[i].as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    metadata.retain(|(k, _)| k != SEGMENTS_KEY);
+    metadata.push((SEGMENTS_KEY.to_string(), names));
+    metadata
 }
 
 /// Runs `proc` over `range` of `reader`; `0..usize::MAX` reads a whole stream.
@@ -155,15 +192,17 @@ pub fn reader_metadata(reader: &BinseqReader) -> Vec<(String, String)> {
         .collect()
 }
 
-/// A CBQ builder for `reader`'s segment count (and block size, for CBQ input) storing
-/// `[qualities, headers, flags]` and `metadata`, with default codec settings.
+/// A CBQ builder for `reader`'s segment count, or the `keep` segments (and block size, for
+/// CBQ input), storing `[qualities, headers, flags]` and `metadata`, with default codec
+/// settings.
 pub fn cbq_builder(
     reader: &BinseqReader,
     [quality, headers, flags]: [bool; 3],
     metadata: &[(String, String)],
+    keep: Option<&[usize]>,
 ) -> BinseqWriterBuilder {
     let builder = BinseqWriterBuilder::new(Format::Cbq)
-        .segments(reader.num_segments() as u8)
+        .segments(keep.map_or(reader.num_segments(), <[usize]>::len) as u8)
         .quality(quality)
         .headers(headers)
         .flags(flags);
@@ -197,8 +236,13 @@ pub fn settle_codecs(
     Ok(builder.codec_policy(quality, w.codec_policy(quality)))
 }
 
-/// Pushes the first [`CODEC_SAMPLE_SIZE`] records of the BINSEQ file at `path` as a codec sample.
-fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Result<()> {
+/// Pushes the `keep` segments of the first [`CODEC_SAMPLE_SIZE`] records of the BINSEQ file
+/// at `path` as a codec sample.
+fn sample_binseq(
+    path: &str,
+    w: &mut cbq::ColumnarBlockWriter<io::Sink>,
+    keep: Option<&[usize]>,
+) -> Result<()> {
     if !w.header().has_qualities() {
         return Ok(()); // only the quality codec is trialled
     }
@@ -209,11 +253,12 @@ fn sample_binseq(path: &str, w: &mut cbq::ColumnarBlockWriter<io::Sink>) -> Resu
     let sample = OwnedRecords::default();
     reader.process_parallel_range(sample.clone(), 1, 0..n)?;
     for (flag, segs) in sample.0.lock().unwrap().iter() {
-        let seg = |i: usize| {
-            let [seq, qual, header] = &segs[i];
+        let seg = |j: usize| {
+            let [seq, qual, header] = &segs[keep.map_or(j, |k| k[j])];
             SequencingSegment::new(seq).qual(qual).header(header)
         };
-        if !with_segments(segs.len(), seg, *flag, |rec| w.push_sample(rec))? {
+        let n = keep.map_or(segs.len(), <[usize]>::len);
+        if !with_segments(n, seg, *flag, |rec| w.push_sample(rec))? {
             break;
         }
     }
@@ -314,18 +359,22 @@ pub fn with_segments<'a, T>(
     }
 }
 
-/// Calls `f` with a [`SequencingRecord`] copy of `r`: every segment, its flag, its tags,
-/// and its qualities when it has them.
-pub fn copy_record<R: BinseqRecord, T>(r: &R, f: impl FnOnce(SequencingRecord<'_>) -> T) -> T {
+/// Calls `f` with a [`SequencingRecord`] copy of `r`: its `keep` segments (every one when
+/// `None`), its flag, its tags, and its qualities when it has them.
+pub fn copy_record<R: BinseqRecord, T>(
+    r: &R,
+    keep: Option<&[usize]>,
+    f: impl FnOnce(SequencingRecord<'_>) -> T,
+) -> T {
     let qual = r.has_quality();
-    let seg = |i| {
+    let seg = |j| {
+        let i = keep.map_or(j, |k| k[j]);
         SequencingSegment::new(r.seg_seq(i))
             .opt_qual(qual.then(|| r.seg_qual(i)))
             .header(r.seg_header(i))
     };
-    with_segments(r.num_segments(), seg, r.flag(), |rec| {
-        f(rec.tags(r.tags().as_bytes()))
-    })
+    let n = keep.map_or(r.num_segments(), <[usize]>::len);
+    with_segments(n, seg, r.flag(), |rec| f(rec.tags(r.tags().as_bytes())))
 }
 
 #[derive(Clone, Copy, Default, Debug, clap::ValueEnum)]
@@ -418,5 +467,110 @@ mod tests {
         assert!(names("R1,", 2).is_none(), "empty");
         assert!(names("R1,../x", 2).is_none(), "path");
         assert!(names("R1,..", 2).is_none(), "parent dir");
+    }
+}
+
+/// `-s 2` writes only R2 to BINSEQ output, in every command that writes records.
+#[cfg(test)]
+#[allow(clippy::similar_names)]
+mod seg_output_tests {
+    use anyhow::Result;
+    use binseq::BinseqReader;
+    use clap::Parser;
+    use tempfile::NamedTempFile;
+
+    use crate::cli::{
+        CatCommand, DecodeCommand, GrepCommand, RevcompCommand, SampleCommand, SplitCommand,
+    };
+    use crate::testutils::write_fastx;
+
+    /// Sorted sequences of the FASTA decode of `path` with `args` (e.g. `-s 2`).
+    fn seqs(path: &str, args: &[&str]) -> Result<Vec<String>> {
+        let out = NamedTempFile::with_suffix(".fasta")?;
+        let argv = ["decode", path, "-o", out.path().to_str().unwrap()];
+        let cmd = DecodeCommand::try_parse_from(argv.iter().chain(args))?;
+        crate::commands::decode::run(&cmd)?;
+        let text = std::fs::read_to_string(out.path())?;
+        let mut seqs: Vec<_> = text
+            .lines()
+            .filter(|l| !l.starts_with('>'))
+            .map(String::from)
+            .collect();
+        seqs.sort();
+        Ok(seqs)
+    }
+
+    fn check(path: &str, want: &[String]) -> Result<()> {
+        let reader = BinseqReader::new(path)?;
+        assert_eq!(reader.num_segments(), 1, "{path}");
+        assert_eq!(
+            reader.metadata().and_then(|m| m.get("segments")),
+            Some("R2"),
+            "{path}"
+        );
+        assert_eq!(seqs(path, &[])?, want, "{path}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_seg_selects_written_segments() -> Result<()> {
+        let (r1, r2) = (write_fastx().call()?, write_fastx().call()?);
+        let input = NamedTempFile::with_suffix(".cbq")?;
+        let input = input.path().to_str().unwrap();
+        let cmd = crate::cli::EncodeCommand::try_parse_from([
+            "encode",
+            r1.path().to_str().unwrap(),
+            r2.path().to_str().unwrap(),
+            "-o",
+            input,
+        ])?;
+        crate::commands::encode::run(&cmd)?;
+        let want = seqs(input, &["-s", "2"])?;
+
+        let tmp = tempfile::tempdir()?;
+        let out = |name: &str| tmp.path().join(name).to_str().unwrap().to_string();
+        let (s, c, g, r) = (out("s.cbq"), out("c.cbq"), out("g.cbq"), out("r.cbq"));
+        crate::commands::sample::run(&SampleCommand::try_parse_from([
+            "sample", input, "-F", "1", "-s", "2", "-o", &s,
+        ])?)?;
+        crate::commands::cat::run(CatCommand::try_parse_from([
+            "cat", input, "-s", "2", "-o", &c,
+        ])?)?;
+        // `-v` of a pattern no record has keeps every record
+        crate::commands::grep::run(&GrepCommand::try_parse_from([
+            "grep", input, "-v", "XXXX", "-s", "2", "-o", &g,
+        ])?)?;
+        // `-t 1`: only R1 is reverse complemented, so R2 is written unchanged
+        crate::commands::revcomp::run(&RevcompCommand::try_parse_from([
+            "revcomp", input, "-t", "1", "-s", "2", "-o", &r,
+        ])?)?;
+        for path in [&s, &c, &g, &r] {
+            check(path, &want)?;
+        }
+
+        let pats = NamedTempFile::with_suffix(".txt")?;
+        std::fs::write(pats.path(), "ACGT")?;
+        let outdir = out("split");
+        crate::commands::split::run(&SplitCommand::try_parse_from([
+            "split",
+            input,
+            "--file",
+            pats.path().to_str().unwrap(),
+            "-s",
+            "2",
+            "-o",
+            &outdir,
+            "--quiet",
+        ])?)?;
+        let mut split = Vec::new();
+        for entry in std::fs::read_dir(&outdir)? {
+            let path = entry?.path();
+            let path = path.to_str().unwrap();
+            assert_eq!(BinseqReader::new(path)?.num_segments(), 1, "{path}");
+            split.extend(seqs(path, &[])?);
+        }
+        split.sort();
+        assert_eq!(split, want);
+        Ok(())
     }
 }

@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use log::debug;
 
 /// Returns true if the pattern is a fixed DNA string (only ACGT).
@@ -108,13 +108,6 @@ impl Target {
             Self::Segments(segments) => segments.contains(&segment),
         }
     }
-
-    /// The segments of this target among those selected by `mask`.
-    fn restrict(&self, mask: &[bool]) -> Vec<usize> {
-        (0..mask.len())
-            .filter(|&i| mask[i] && self.contains(i))
-            .collect()
-    }
 }
 
 /// Patterns searched in the same segments.
@@ -222,27 +215,6 @@ impl PatternSets {
             debug!("All patterns are fixed strings — auto-selecting Aho-Corasick");
         }
         fixed
-    }
-
-    /// Applies `--seg`: restricts every pattern to the segments selected by
-    /// `mask`, dropping patterns whose segments are all unselected, so no match
-    /// can occur on an ignored segment.
-    pub fn restrict(&mut self, mask: &[bool]) -> Result<()> {
-        if mask.iter().all(|&m| m) {
-            return Ok(());
-        }
-        let mut restricted = Self::default();
-        for set in std::mem::take(&mut self.0) {
-            let segments = set.target.restrict(mask);
-            if !segments.is_empty() {
-                restricted.add(Target::Segments(segments), set.patterns);
-            }
-        }
-        if restricted.is_empty() {
-            bail!("No patterns search the segments selected by `--seg`");
-        }
-        *self = restricted;
-        Ok(())
     }
 }
 
@@ -375,48 +347,6 @@ mod pattern_sets_tests {
         let s = sets(&[b"A.GT"], &[b"A+"], &[b"ACGT"]).escaped().unwrap();
         assert_eq!(s, sets(&[b"A\\.GT"], &[b"A\\+"], &[b"ACGT"]));
         assert!(sets(&[&[0xff]], &[], &[]).escaped().is_err());
-    }
-
-    #[test]
-    fn test_redistribution_noop() {
-        let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
-        let before = s.clone();
-        s.restrict(&[true, true]).unwrap();
-        assert_eq!(s, before);
-    }
-
-    #[test]
-    fn test_redistribution_m1() {
-        let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
-        s.restrict(&[true, false]).unwrap();
-        assert_eq!(s, sets(&[b"ACGT", b"TTTT", b"AC.GT"], &[], &[]));
-    }
-
-    #[test]
-    fn test_redistribution_m2() {
-        let mut s = sets(&[b"ACGT", b"TTTT"], &[b"GGGG"], &[b"AC.GT"]);
-        s.restrict(&[false, true]).unwrap();
-        assert_eq!(s, sets(&[], &[b"GGGG", b"AC.GT"], &[]));
-    }
-
-    #[test]
-    fn test_redistribution_errors_without_patterns() {
-        assert!(sets(&[], &[b"GGGG"], &[]).restrict(&[true, false]).is_err());
-        assert!(sets(&[b"GGGG"], &[], &[]).restrict(&[false, true]).is_err());
-    }
-
-    #[test]
-    fn test_restrict_keeps_selected_segments_of_each_target() {
-        let mut s = PatternSets::default();
-        s.add(Target::Any, pc(&[b"AAAA"]));
-        s.add(Target::Segments(vec![0, 2]), pc(&[b"CCCC"]));
-        s.add(Target::Segments(vec![1]), pc(&[b"GGGG"]));
-        s.restrict(&[false, true, true]).unwrap();
-        let mut want = PatternSets::default();
-        want.add(Target::Segments(vec![1, 2]), pc(&[b"AAAA"]));
-        want.add(Target::Segments(vec![2]), pc(&[b"CCCC"]));
-        want.add(Target::Segments(vec![1]), pc(&[b"GGGG"]));
-        assert_eq!(s, want);
     }
 
     #[test]

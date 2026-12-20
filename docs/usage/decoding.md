@@ -79,8 +79,8 @@ The output is cbq, whatever the input variant.
 # every segment
 bqtools revcomp sample.cbq -o sample.rc.cbq
 
-# only R2
-bqtools revcomp sample.cbq -o sample.rc.cbq -s 2
+# only R2 (-t: segments acted on; -s would select the segments written)
+bqtools revcomp sample.cbq -o sample.rc.cbq -t 2
 ```
 
 !!! tip

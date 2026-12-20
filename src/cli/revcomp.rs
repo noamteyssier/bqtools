@@ -22,6 +22,6 @@ pub struct RevcompCommand {
     /// metadata (`R1`, `R2`, ... when it has none). Defaults to every segment;
     /// ignored (with a warning) on single-end files, where the single read is
     /// always reverse complemented.
-    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
-    pub seg: SegmentSelect,
+    #[clap(short = 't', long, value_name = "SEGS", default_value = "all")]
+    pub target: SegmentSelect,
 }
