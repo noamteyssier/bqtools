@@ -22,6 +22,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` scans cbq block headers on all CPUs (`-T` to limit) with readahead off: several times faster on large files
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 - `grep -e/--pattern SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-e 1:ACGT`, `-e I1:ACGT`, `-e 1,3:ACGT`)
+- `grep -o out.cbq` writes the matching records to a cbq file (every segment, tags and metadata kept; `--meta KEY=VALUE` sets entries), from any file input
 - `-s/--seg` (`decode`, `grep`, `sample`, `revcomp`, `verify`) selects any segments by index or name, as a comma list (`-s 3`, `-s R1,I1`); `all` (the default) keeps every segment
 
 ### Migrating from 0.6

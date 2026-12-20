@@ -1,6 +1,6 @@
 mod processor;
 
-pub use processor::FilterProcessor;
+pub use processor::{FilterEncoder, FilterProcessor};
 
 #[cfg(test)]
 #[allow(clippy::similar_names)]

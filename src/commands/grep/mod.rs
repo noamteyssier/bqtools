@@ -5,17 +5,17 @@ mod patterns;
 mod range;
 
 pub use engine::{Engine, Spans};
-use filter::FilterProcessor;
+use filter::{FilterEncoder, FilterProcessor};
 use pattern_count::{PatternCountProcessor, PatternCounter};
 pub use patterns::{Pattern, PatternCollection, PatternSets, Target};
 pub use range::SimpleRange;
 
-use super::decode::build_writer;
+use super::{decode::build_writer, encode::processor::Encoder, match_output};
 use crate::{
-    cli::{FileFormat, GrepCommand},
+    cli::{output_mode, BinseqMode, FileFormat, GrepCommand},
     commands::{
         decode::SplitWriter,
-        utils::{record_fields, segment_labels},
+        utils::{builder_from_reader, record_fields, segment_labels},
     },
 };
 
@@ -79,19 +79,17 @@ fn run_pattern_count(
     Ok(())
 }
 
-fn run_grep(
+fn filter_processor(
     args: &GrepCommand,
-    reader: BinseqReader,
     writer: SplitWriter,
     format: FileFormat,
     patterns: &PatternSets,
     mask: Vec<bool>,
-    range: std::ops::Range<usize>,
-) -> Result<()> {
-    let count = args.grep.count || args.grep.frac;
+    count: bool,
+) -> Result<FilterProcessor> {
     // AND vs OR logic is only meaningful when combining 2+ patterns
     let and_logic = args.grep.and_logic() && patterns.len() > 1;
-    let proc = FilterProcessor::new(
+    Ok(FilterProcessor::new(
         build_engine(args, patterns, and_logic)?,
         and_logic,
         args.grep.invert,
@@ -103,13 +101,50 @@ fn run_grep(
         format,
         mask,
         args.should_color(),
-    );
+    ))
+}
 
+fn run_grep(
+    args: &GrepCommand,
+    reader: BinseqReader,
+    writer: SplitWriter,
+    format: FileFormat,
+    patterns: &PatternSets,
+    mask: Vec<bool>,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    let count = args.grep.count || args.grep.frac;
+    let proc = filter_processor(args, writer, format, patterns, mask, count)?;
     crate::commands::utils::process(reader, proc.clone(), args.output.threads(), range)?;
     if count {
         proc.pprint_counts();
     }
 
+    Ok(())
+}
+
+/// Writes the matching records, whole, to the BINSEQ file at `-o`.
+fn run_binseq(
+    args: &GrepCommand,
+    reader: BinseqReader,
+    patterns: &PatternSets,
+    mask: Vec<bool>,
+    range: std::ops::Range<usize>,
+) -> Result<()> {
+    let path = args.output.output.as_deref();
+    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path), &args.meta)?
+        .build(match_output(path)?)?;
+    // the filter only selects (count mode, nothing written); `Encoder` writes
+    let sink = SplitWriter::Interleaved {
+        inner: Box::new(std::io::sink()),
+    };
+    let filter = filter_processor(args, sink, FileFormat::Fastq, patterns, mask, true)?;
+    let mut proc = FilterEncoder {
+        filter,
+        inner: Encoder::new(writer)?,
+    };
+    crate::commands::utils::process(reader, proc.clone(), args.output.threads(), range)?;
+    proc.inner.finish()?;
     Ok(())
 }
 
@@ -136,6 +171,10 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, &patterns, range);
     }
+    if args.output.output.as_deref().is_some_and(|p| BinseqMode::determine(p).is_ok()) {
+        return run_binseq(args, reader, &patterns, mask, range);
+    }
+    args.meta.check(None, 0)?;
     let format = args.output.format(record_fields(&reader)[0])?;
     let writer = build_writer(&args.output, format, &reader)?;
     run_grep(args, reader, writer, format, &patterns, mask, range)
@@ -177,6 +216,34 @@ mod tests {
         let cmd = crate::cli::GrepCommand::try_parse_from(args)?;
         super::run(&cmd)?;
         count_fastx_records(out_tmp.path())
+    }
+
+    /// `-o out.cbq` writes the same records the FASTQ output holds, from any input mode.
+    #[test]
+    fn test_grep_cbq_output() -> Result<()> {
+        for (mode, invert) in iproduct!(BinseqMode::enum_iter(), [false, true]) {
+            let in_tmp = write_fastx().call()?;
+            let bq_tmp = NamedTempFile::with_suffix(mode.extension())?;
+            encode(in_tmp.path(), bq_tmp.path())?;
+            let out = NamedTempFile::with_suffix(".cbq")?;
+            let mut argv = vec![
+                "grep",
+                bq_tmp.path().to_str().unwrap(),
+                "ACG",
+                "-o",
+                out.path().to_str().unwrap(),
+                "--meta",
+                "k=v",
+            ];
+            if invert {
+                argv.push("-v");
+            }
+            super::run(&crate::cli::GrepCommand::try_parse_from(argv)?)?;
+            let n = crate::testutils::count_binseq(out.path())?;
+            assert_eq!(n, grep_count(bq_tmp.path(), "ACG", invert)?, "{mode:?}");
+            assert!(n > 0 && n < DEFAULT_NUM_RECORDS, "{mode:?}: {n}");
+        }
+        Ok(())
     }
 
     /// grep returns a count ≤ total records and > 0 for a short common pattern.
