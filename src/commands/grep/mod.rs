@@ -171,7 +171,12 @@ pub fn run(args: &GrepCommand) -> Result<()> {
     if args.grep.pattern_count {
         return run_pattern_count(args, reader, &patterns, range);
     }
-    if args.output.output.as_deref().is_some_and(|p| BinseqMode::determine(p).is_ok()) {
+    if args
+        .output
+        .output
+        .as_deref()
+        .is_some_and(|p| BinseqMode::determine(p).is_ok())
+    {
         return run_binseq(args, reader, &patterns, mask, range);
     }
     args.meta.check(None, 0)?;
