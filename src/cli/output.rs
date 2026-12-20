@@ -36,8 +36,8 @@ pub struct OutputFile {
     ///
     /// Segments are 1-based indices or names from the file's `segments`
     /// metadata (`R1`, `R2`, ... when it has none), e.g. `-s 1`, `-s R2`,
-    /// `-s 1,I1`. For grep the selection also restricts every pattern to those
-    /// segments. Ignored for single-end files.
+    /// `-s 1,I1`. Applies to BINSEQ output too, whose `segments` entry then names
+    /// the kept segments. Ignored for single-end files.
     #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
     pub seg: SegmentSelect,
 
@@ -372,6 +372,15 @@ pub struct OutputBinseqRewrite {
     /// Pipe the output (cbq) to stdout
     #[clap(long, conflicts_with = "output")]
     pub pipe: bool,
+
+    /// Which segment(s) to write: `all`, or a comma-separated list
+    ///
+    /// Segments are 1-based indices or names from the file's `segments`
+    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-s 1`, `-s R1,I1`.
+    /// The output's `segments` entry names the kept segments. Needs cbq output;
+    /// ignored for single-end files.
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 
     #[clap(flatten)]
     pub meta: MetaOverrides,

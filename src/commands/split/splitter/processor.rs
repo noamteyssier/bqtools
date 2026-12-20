@@ -29,6 +29,9 @@ pub struct SplitProcessor {
     /// Index of the undetermined writer (always last), if active
     undetermined_idx: Option<usize>,
 
+    /// Segments of each record to write (`None`: every one)
+    keep: Option<Arc<[usize]>>,
+
     /// Thread-local writers for the split processor.
     t_writer: Vec<BinseqWriter<Vec<u8>>>,
     t_counts: Vec<usize>,
@@ -48,6 +51,7 @@ impl SplitProcessor {
         matcher: Splitter,
         builder: &BinseqWriterBuilder,
         args: &SplitCommand,
+        keep: Option<Arc<[usize]>>,
     ) -> Result<Self> {
         let write_undetermined = !args.split.skip_unmatched;
         let undetermined_basepath = args.split.unmatched_basename.as_str();
@@ -83,6 +87,7 @@ impl SplitProcessor {
         Ok(Self {
             matcher,
             undetermined_idx,
+            keep,
             t_counts: vec![0; writer.len()],
             counts: Arc::new((0..writer.len()).map(|_| AtomicUsize::new(0)).collect()),
             t_writer,
@@ -153,7 +158,9 @@ impl ParallelProcessor for SplitProcessor {
             |seqs| matcher.split_idx(seqs),
         );
         if let Some(idx) = idx.or(self.undetermined_idx) {
-            copy_record(&record, |rec| self.t_writer[idx].push(rec))?;
+            copy_record(&record, self.keep.as_deref(), |rec| {
+                self.t_writer[idx].push(rec)
+            })?;
             self.t_counts[idx] += 1;
         }
         Ok(())

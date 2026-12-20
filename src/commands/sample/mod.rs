@@ -6,7 +6,7 @@ use std::io::Write;
 use super::{
     decode::{run_with, Sample},
     encode::processor::Encoder,
-    utils::builder_from_reader,
+    utils::{builder_from_reader, kept_segments, segment_labels},
 };
 
 /// Encoder that only keeps the sampled records.
@@ -50,11 +50,19 @@ fn make_sample(args: &SampleCommand, range: std::ops::Range<usize>) -> Option<Sa
 fn run_binseq(args: &SampleCommand) -> Result<()> {
     let reader = args.input.reader()?;
     let path = args.output.output.as_deref();
-    let writer = builder_from_reader(&reader, args.input.path(), output_mode(path), &args.meta)?
-        .build(super::match_output(path)?)?;
+    let keep = kept_segments(&args.output.seg.mask(&segment_labels(&reader))?);
+    let mode = output_mode(path);
+    let writer = builder_from_reader(
+        &reader,
+        args.input.path(),
+        mode,
+        &args.meta,
+        keep.as_deref(),
+    )?
+    .build(super::match_output(path)?)?;
     let range = args.input.range(reader.num_records()?)?;
     let mut proc = Sampler {
-        inner: Encoder::new(writer)?,
+        inner: Encoder::new(writer)?.keep(keep),
         sample: make_sample(args, range.clone()).expect("fraction or num is required"),
     };
     reader.process_parallel_range(proc.clone(), args.output.threads(), range)?;

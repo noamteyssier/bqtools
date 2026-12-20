@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::{
     collections::{BTreeSet, HashSet},
     fs::File,
@@ -13,8 +14,8 @@ use crate::{
     commands::{
         encode::processor::Encoder,
         utils::{
-            cbq_builder, reader_metadata, record_fields, settle_from_file, warn_deprecated_write,
-            SAM_HEADER_KEY,
+            cbq_builder, kept_names, kept_segments, reader_metadata, record_fields, segment_labels,
+            settle_from_file, warn_deprecated_write, SAM_HEADER_KEY,
         },
     },
 };
@@ -118,8 +119,12 @@ fn run_bq(args: CatCommand) -> Result<()> {
     Ok(())
 }
 
-fn run_cat(args: CatCommand, writer: BinseqWriter<Box<dyn Write + Send>>) -> Result<()> {
-    let mut processor = Encoder::new(writer)?;
+fn run_cat(
+    args: CatCommand,
+    writer: BinseqWriter<Box<dyn Write + Send>>,
+    keep: Option<Arc<[usize]>>,
+) -> Result<()> {
+    let mut processor = Encoder::new(writer)?.keep(keep);
     for path in args.input.input {
         let reader = BinseqReader::new(&path)?;
         reader.process_parallel(processor.clone(), args.output.threads())?;
@@ -143,7 +148,13 @@ pub fn run(args: CatCommand) -> Result<()> {
             mode.name()
         );
     }
-    args.output.meta.check(Some(mode), first.num_segments())?;
+    let labels = segment_labels(first);
+    let keep = kept_segments(&args.output.seg.mask(&labels)?);
+    if keep.is_some() && mode != BinseqMode::Cbq {
+        bail!("`--seg` needs cbq output (e.g. `-o out.cbq`)");
+    }
+    let kept = keep.as_ref().map_or(first.num_segments(), |k| k.len());
+    args.output.meta.check(Some(mode), kept)?;
     match mode {
         // bq inputs are byte-copied, in order
         BinseqMode::Bq => run_bq(args),
@@ -154,7 +165,7 @@ pub fn run(args: CatCommand) -> Result<()> {
             warn_deprecated_write(BinseqMode::Vbq);
             #[allow(deprecated)]
             let writer = BinseqWriterBuilder::from_vbq_header(header).build(out)?;
-            run_cat(args, writer)
+            run_cat(args, writer, None)
         }
         BinseqMode::Cbq => {
             // records are re-encoded, so only the segment count must agree; a field
@@ -180,10 +191,12 @@ pub fn run(args: CatCommand) -> Result<()> {
             if fields != record_fields(first) {
                 warn!("Not every input stores qualities, headers and flags alike; the output keeps only those all inputs store");
             }
-            let metadata = args.output.meta.apply(shared_metadata(&readers));
+            let shared = kept_names(shared_metadata(&readers), &labels, keep.as_deref());
+            let metadata = args.output.meta.apply(shared);
             let out = args.output.as_writer()?;
-            let builder = settle_from_file(cbq_builder(first, fields, &metadata), &paths[0])?;
-            run_cat(args, builder.build(out)?)
+            let builder = cbq_builder(first, fields, &metadata, keep.as_deref());
+            let builder = settle_from_file(builder, &paths[0], keep.as_deref())?;
+            run_cat(args, builder.build(out)?, keep)
         }
     }
 }

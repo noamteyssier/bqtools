@@ -2,7 +2,7 @@ use clap::Parser;
 
 #[cfg(feature = "fuzzy")]
 use super::FuzzyArgs;
-use super::{InputBinseq, MetaOverrides, PatternFileArgs};
+use super::{InputBinseq, MetaOverrides, PatternFileArgs, SegmentSelect};
 
 /// Split a BINSEQ file into one output per pattern alias
 ///
@@ -38,6 +38,15 @@ pub struct SplitOptions {
     /// Output directory for split files (created if missing)
     #[clap(short = 'o', long, default_value = "./split_outs")]
     pub outdir: String,
+
+    /// Which segment(s) to write: `all`, or a comma-separated list
+    ///
+    /// Segments are 1-based indices or names from the file's `segments`
+    /// metadata (`R1`, `R2`, ... when it has none), e.g. `-s 1`, `-s R1,I1`.
+    /// Matching still uses every segment (see `--target`). Ignored for
+    /// single-end files.
+    #[clap(short = 's', long, value_name = "SEGS", default_value = "all")]
+    pub seg: SegmentSelect,
 
     /// Skip writing records that match no pattern or more than one alias
     #[clap(long)]

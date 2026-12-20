@@ -22,7 +22,7 @@ bqtools grep reads.cbq ACGTACGT "AG(TTTT|CCCC)A" --or-logic
 # records without a match
 bqtools grep reads.cbq ACGTACGT -v -o nomatch.fastq.gz
 
-# matches as a new cbq file (whole records, metadata kept; --meta KEY=VALUE to set entries)
+# matches as a new cbq file (metadata kept; -s to drop segments, --meta KEY=VALUE to set entries)
 bqtools grep reads.cbq ACGTACGT -o hits.cbq
 ```
 
@@ -38,11 +38,14 @@ bqtools grep sample.cbq -e I1:ACGTACGT -e 1,3:TTGGCCAA
 # only bases 0..12 of each read (0-based, end-exclusive)
 bqtools grep sample.cbq ACGTACGT --range ..12
 
-# match and output R1 only
+# match in R1 only (same as -e 1:ACGTACGT)
+bqtools grep sample.cbq ACGTACGT -t 1
+
+# match in any segment, write R1 only (FASTQ or cbq)
 bqtools grep sample.cbq ACGTACGT -s 1 -o hits_R1.fq
 ```
 
-`SEG` is a 1-based index, a name from the file's `segments` metadata (`R1`, `R2`, ... when it has none), or a comma-separated list of them. Positional patterns match any segment. [`--seg`](../commands/grep.md#grep--seg) takes the same names and lists (`-s 1`, `-s R1,I1`): it restricts every pattern to those segments and writes only them.
+`SEG` is a 1-based index, a name from the file's `segments` metadata (`R1`, `R2`, ... when it has none), or a comma-separated list of them. Positional and `--file` patterns match any segment, or only the [`--target`](../commands/grep.md#grep--target) ones (`-t 1`, `-t R1,I1`); `SEG:` patterns keep their own segments. [`--seg`](../commands/grep.md#grep--seg) takes the same names and lists but only selects the segments written: it never changes what matches.
 
 !!! tip
     Anchoring a barcode with [`--range`](../commands/grep.md#grep--range) is faster and avoids hits deeper in the read.

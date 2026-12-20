@@ -22,14 +22,17 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - `info` scans cbq block headers on all CPUs (`-T` to limit) with readahead off: several times faster on large files
 - `decode`, `grep`, `qc`, `verify` and `sample --fraction` read a cbq stream from stdin with `-` (e.g. `curl … | bqtools decode -`); on a stream `--span` needs an end bound. `revcomp`, `split`, `pipe`, `sample --num` and binseq output from `sample` still need a file
 - `grep -e/--pattern SEG:PATTERN` and `grep`/`split --seg-file SEG:PATH` search one segment, or several: `SEG` is a 1-based index, a `segments` metadata name, or a comma list (`-e 1:ACGT`, `-e I1:ACGT`, `-e 1,3:ACGT`)
-- `grep -o out.cbq` writes the matching records to a cbq file (every segment, tags and metadata kept; `--meta KEY=VALUE` sets entries), from any file input
-- `-s/--seg` (`decode`, `grep`, `sample`, `revcomp`, `verify`) selects any segments by index or name, as a comma list (`-s 3`, `-s R1,I1`); `all` (the default) keeps every segment
+- `grep -o out.cbq` writes the matching records to a cbq file (tags and metadata kept; `--meta KEY=VALUE` sets entries), from any file input
+- `-s/--seg` selects the segments **written**, by index or name, as a comma list (`-s 3`, `-s R1,I1`); `all` (the default) keeps every segment. It applies to FASTX and BINSEQ output alike in `decode`, `grep`, `sample`, `cat`, `revcomp` and `split` (BINSEQ output needs cbq, whose `segments` entry then names the kept segments), and selects what `verify` checksums
+- `-t/--target` selects the segments **acted on**: where `grep`/`split` search positional and `--file` patterns (default: any segment; `SEG:` patterns keep their own segments), and which segments `revcomp` reverse complements (default: all)
 
 ### Migrating from 0.6
 
 | 0.6 | 0.7 |
 | --- | --- |
-| `decode`/`grep`/`sample -m 1`, `revcomp`/`verify -M 1` | `-s 1` |
+| `decode`/`sample -m 1`, `verify -M 1` | `-s 1` |
+| `grep -m 1` (searched and wrote R1) | `grep -t 1 -s 1` (`-s` alone only selects what is written) |
+| `revcomp -M 2` | `revcomp -t 2` |
 | `--mate both` | `--seg all` (the default) |
 | `grep -r PAT`, `grep -R PAT` | `grep -e 1:PAT`, `grep -e 2:PAT` |
 | `grep`/`split --sfile F`, `--xfile F` | `--seg-file 1:F`, `--seg-file 2:F` |

@@ -31,6 +31,8 @@ fn orient<'a>(
 pub struct RevCompProcessor<W: Write + Send> {
     /// Which segments to reverse complement
     mask: Arc<[bool]>,
+    /// Which segments to write (`None`: every one)
+    keep: Option<Arc<[usize]>>,
 
     /// Thread-local writer for the processor
     t_writer: BinseqWriter<Vec<u8>>,
@@ -45,6 +47,7 @@ impl<W: Write + Send> Clone for RevCompProcessor<W> {
     fn clone(&self) -> Self {
         Self {
             mask: Arc::clone(&self.mask),
+            keep: self.keep.clone(),
             t_writer: self.t_writer.clone(),
             t_count: 0,
             writer: self.writer.clone(),
@@ -53,10 +56,15 @@ impl<W: Write + Send> Clone for RevCompProcessor<W> {
     }
 }
 impl<W: Write + Send> RevCompProcessor<W> {
-    pub fn new(writer: BinseqWriter<W>, mask: Vec<bool>) -> binseq::Result<Self> {
+    pub fn new(
+        writer: BinseqWriter<W>,
+        mask: Vec<bool>,
+        keep: Option<Arc<[usize]>>,
+    ) -> binseq::Result<Self> {
         let t_writer = writer.new_headless_buffer()?;
         Ok(Self {
             mask: mask.into(),
+            keep,
             t_writer,
             t_count: 0,
             writer: Arc::new(Mutex::new(writer)),
@@ -83,13 +91,16 @@ impl<W: Write + Send> ParallelProcessor for RevCompProcessor<W> {
                 orient(seg.seq(), has_quality.then(|| seg.qual()), rc)
             })
             .collect();
-        let seg = |i: usize| {
+        let keep = self.keep.as_deref();
+        let seg = |j: usize| {
+            let i = keep.map_or(j, |k| k[j]);
             let (seq, qual) = &oriented[i];
             SequencingSegment::new(seq)
                 .opt_qual(qual.as_deref())
                 .header(record.seg_header(i))
         };
-        let pushed = with_segments(oriented.len(), seg, record.flag(), |rec| {
+        let n = keep.map_or(oriented.len(), <[usize]>::len);
+        let pushed = with_segments(n, seg, record.flag(), |rec| {
             self.t_writer.push(rec.tags(record.tags().as_bytes()))
         })?;
         if pushed {
