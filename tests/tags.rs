@@ -87,8 +87,8 @@ fn rewriting_commands_keep_tags() {
     assert_eq!(read_tags(&out), expected, "sample");
 
     for seg in ["all", "2"] {
-        bqtools(&["revcomp", &a, "-s", seg, "-o", &out]).unwrap();
-        assert_eq!(read_tags(&out), expected, "revcomp -s {seg}");
+        bqtools(&["revcomp", &a, "-t", seg, "-o", &out]).unwrap();
+        assert_eq!(read_tags(&out), expected, "revcomp -t {seg}");
     }
 
     std::fs::write(path("pat.fa"), ">hit\nACGTACGT\n").unwrap();
