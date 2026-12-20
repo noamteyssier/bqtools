@@ -33,7 +33,7 @@ zstd = { version = "0.14.5", features = ["zstdmt"] }
 
 [dev-dependencies]
 bon = "3.11.0"
-itertools = "0.15.0"
+itertools = "0.16.0"
 niffler = "3.0.2"
 tempfile = "3.27.0"
 
