@@ -118,7 +118,7 @@ dependencies = [
 [[package]]
 name = "binseq"
 version = "0.12.0"
-source = "git+https://github.com/noamteyssier/binseq?branch=feat%2Ffastx-encode-counts#2f04d0d6265eebc45c9d9e4141b33213081b825c"
+source = "git+https://github.com/noamteyssier/binseq?branch=feat%2Ffastx-encode-counts#5aba2ac8c6e5f6656a1550d1c2d878c8459cff11"
 dependencies = [
  "anyhow",
  "bitnuc 0.4.1",

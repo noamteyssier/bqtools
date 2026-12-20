@@ -9,6 +9,7 @@ use std::{
 use anyhow::{bail, Result};
 use log::{debug, error, info, trace, warn};
 
+use binseq::BinseqReader;
 use regex::Regex;
 
 #[cfg(feature = "htslib")]
@@ -36,7 +37,7 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
     let mode = args.output.mode();
     let config = args.output.config();
 
-    let (num_records, num_skipped) = if !paired
+    if !paired
         && args.input.segments.is_none()
         && matches!(args.input.format(), Some(FileFormat::Bam))
     {
@@ -67,14 +68,16 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
         encode_fastx(&args.input, segments, opath.as_deref(), mode?, &config)
     }?;
 
-    info!(
-        "Wrote {num_records} records to: {}",
-        opath.as_deref().unwrap_or("stdout")
-    );
-    if num_skipped > 0 {
-        info!("Skipped {num_skipped} records");
+    match opath.as_deref() {
+        // read back from the file: BQ by size, VBQ/CBQ by index (BQ/VBQ may skip records)
+        Some(path) if std::fs::metadata(path).is_ok_and(|m| m.is_file()) => {
+            match BinseqReader::new(path)?.num_records()? {
+                Some(n) => info!("Wrote {n} records to: {path}"),
+                None => info!("Wrote to: {path}"),
+            }
+        }
+        path => info!("Wrote to: {}", path.unwrap_or("stdout")),
     }
-
     Ok(())
 }
 

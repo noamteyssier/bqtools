@@ -1,11 +1,9 @@
-use std::io::Write;
-
 use anyhow::{bail, Result};
 use binseq::{cbq, BinseqWriterBuilder};
 
 use crate::{
     cli::{BinseqConfig, BinseqMode, InputFile},
-    commands::{encode::processor::Encoder, match_output},
+    commands::match_output,
 };
 
 /// Encodes FASTX input through binseq's [`FastxEncoderBuilder`](binseq::utils::FastxEncoderBuilder).
@@ -18,7 +16,7 @@ pub fn encode_fastx(
     opath: Option<&str>,
     mode: BinseqMode,
     config: &BinseqConfig,
-) -> Result<(usize, usize)> {
+) -> Result<()> {
     let width = if input.interleaved {
         1
     } else {
@@ -50,8 +48,7 @@ pub fn encode_fastx(
     } else {
         encoder.input_groups(input.input.chunks(width))
     };
-    let counts = encoder.run()?;
-    Ok((counts.written, counts.skipped))
+    Ok(encoder.run()?)
 }
 
 /// Common writer settings for every input type.
@@ -73,12 +70,6 @@ fn builder(mode: BinseqMode, config: &BinseqConfig) -> BinseqWriterBuilder {
         .fold(builder, |b, (key, value)| b.metadata(key, value))
 }
 
-/// Finish the writer and return the `(written, skipped)` record counts.
-fn finish<W: Write + Send>(processor: &mut Encoder<W>) -> Result<(usize, usize)> {
-    processor.finish()?;
-    Ok(processor.counts())
-}
-
 #[cfg(feature = "htslib")]
 pub fn encode_htslib(
     inpath: Option<&str>,
@@ -86,9 +77,10 @@ pub fn encode_htslib(
     mode: BinseqMode,
     config: &BinseqConfig,
     paired: bool,
-) -> Result<(usize, usize)> {
+) -> Result<()> {
     use super::{
         htslib::{header_lines, HtslibEncoder},
+        processor::Encoder,
         utils::get_sequence_len_htslib,
     };
     use crate::commands::utils::SAM_HEADER_KEY;
@@ -133,5 +125,5 @@ pub fn encode_htslib(
         reader.process_parallel(&mut processor, config.threads)
     }?;
     processor.warn_conflicts();
-    finish(&mut processor.inner)
+    Ok(processor.inner.finish()?)
 }
