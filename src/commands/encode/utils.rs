@@ -1,39 +1,12 @@
 use std::{path::PathBuf, sync::LazyLock};
 
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, Result};
 use hashbrown::HashMap;
 use log::warn;
-use paraseq::{fastx, Record};
 use regex::Regex;
 
 #[cfg(feature = "htslib")]
 use paraseq::rust_htslib::{self, bam::Read as BamRead};
-
-use crate::types::BoxedReader;
-
-/// Sequence lengths of (up to) the first `n` records of a reader.
-///
-/// The result is empty if the reader has no data, and shorter than `n` if it has fewer records.
-fn first_lens(reader: &mut fastx::Reader<BoxedReader>, n: usize) -> Result<Vec<u32>> {
-    let mut rset = reader.new_record_set_with_size(n);
-    if !rset.fill(reader)? {
-        return Ok(Vec::new());
-    }
-    let lens = rset
-        .iter()
-        .take(n)
-        .map(|record| Ok(record?.seq().len() as u32))
-        .collect::<Result<Vec<_>>>()?;
-    reader.reload(&mut rset)?;
-    Ok(lens)
-}
-
-pub fn get_sequence_len(reader: &mut fastx::Reader<BoxedReader>) -> Result<u32> {
-    first_lens(reader, 1)?
-        .first()
-        .copied()
-        .context("Input file is empty - cannot convert")
-}
 
 #[cfg(feature = "htslib")]
 pub fn get_sequence_len_htslib(path: &str, paired: bool) -> Result<(u32, u32)> {
@@ -47,14 +20,6 @@ pub fn get_sequence_len_htslib(path: &str, paired: bool) -> Result<(u32, u32)> {
         lens.first().copied().unwrap_or(0),
         lens.get(1).copied().unwrap_or(0),
     ))
-}
-
-pub fn get_interleaved_sequence_len(reader: &mut fastx::Reader<BoxedReader>) -> Result<(u32, u32)> {
-    match first_lens(reader, 2)?[..] {
-        [slen, xlen] => Ok((slen, xlen)),
-        [] => bail!("Input file (interleaved) is missing R2 - cannot convert"),
-        _ => bail!("Input file is empty - cannot convert"),
-    }
 }
 
 /// Pairs R1/R2 files from a list of file paths efficiently using a `HashMap`

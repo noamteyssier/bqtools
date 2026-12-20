@@ -25,7 +25,7 @@ mod htslib;
 pub mod processor;
 pub mod utils;
 
-use encode::encode_collection;
+use encode::encode_fastx;
 
 /// Run the encoding process for an atomic single/paired input
 fn run_atomic(args: &EncodeCommand) -> Result<()> {
@@ -36,11 +36,10 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
     let mode = args.output.mode();
     let config = args.output.config();
 
-    let (num_records, num_skipped) = if let Some(n) = args.input.segments {
-        trace!("launching {n}-segment encoding (fastx)");
-        let collection = args.input.build_multi_collection(n.into())?;
-        encode_collection(collection, opath.as_deref(), mode?, config)
-    } else if !paired && matches!(args.input.format(), Some(FileFormat::Bam)) {
+    let (num_records, num_skipped) = if !paired
+        && args.input.segments.is_none()
+        && matches!(args.input.format(), Some(FileFormat::Bam))
+    {
         #[cfg(not(feature = "htslib"))]
         {
             bail!("Missing feature flag - htslib");
@@ -59,17 +58,13 @@ fn run_atomic(args: &EncodeCommand) -> Result<()> {
             )
         }
     } else {
-        let collection = if paired {
-            trace!("launching paired encoding");
-            args.input.build_paired_collection()?
-        } else if interleaved {
-            trace!("launching interleaved encoding (fastx)");
-            args.input.build_interleaved_collection()?
-        } else {
-            trace!("launching single encoding (fastx)");
-            args.input.build_single_collection()?
+        let segments = match args.input.segments {
+            Some(n) => n,
+            None if paired || interleaved => 2,
+            None => 1,
         };
-        encode_collection(collection, opath.as_deref(), mode?, config)
+        trace!("launching {segments}-segment encoding (fastx, interleaved: {interleaved})");
+        encode_fastx(&args.input, segments, opath.as_deref(), mode?, &config)
     }?;
 
     info!(
@@ -474,6 +469,13 @@ mod tests {
         super::run(&crate::cli::EncodeCommand::try_parse_from(args)?)?;
         assert_eq!(binseq::BinseqReader::new(cbq_s)?.num_segments(), 3);
         assert_eq!(count_binseq(&cbq)?, DEFAULT_NUM_RECORDS);
+
+        // a file count that isn't a multiple of the segments is refused, not re-shaped
+        let mut args = vec!["encode"];
+        let bad = dir.path().join("bad.cbq");
+        args.extend(&paths[..2]);
+        args.extend(["--segments", "3", "-o", bad.to_str().unwrap()]);
+        assert!(super::run(&crate::cli::EncodeCommand::try_parse_from(args)?).is_err());
 
         // more than one file needs `-o`
         let mut args = vec!["encode"];

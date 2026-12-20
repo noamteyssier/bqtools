@@ -7,10 +7,6 @@ use std::{
 };
 
 use binseq::{BinseqWriter, SequencingRecord, SequencingSegment, MAX_INLINE_SEGMENTS};
-use paraseq::{
-    prelude::{MultiParallelProcessor, PairedParallelProcessor, ParallelProcessor},
-    IntoParaseqError,
-};
 use std::sync::Mutex;
 
 use crate::commands::utils::{copy_record, with_segments};
@@ -154,70 +150,6 @@ impl<W: Write + Send> Encoder<W> {
     }
 }
 
-impl<W: Write + Send, Rf: paraseq::Record> ParallelProcessor<Rf> for Encoder<W> {
-    fn process_record(&mut self, record: Rf) -> paraseq::Result<()> {
-        self.process_records(&[record], &[])
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_complete(&mut self) -> paraseq::Result<()> {
-        self.batch_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_released(&mut self) -> paraseq::Result<()> {
-        self.batch_released()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn requires_ordering(&self) -> bool {
-        self.ordered
-    }
-    fn on_thread_complete(&mut self) -> paraseq::Result<()> {
-        self.thread_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-}
-
-impl<W: Write + Send, Rf: paraseq::Record> PairedParallelProcessor<Rf> for Encoder<W> {
-    fn process_record_pair(&mut self, record1: Rf, record2: Rf) -> paraseq::Result<()> {
-        self.process_records(&[record1, record2], &[])
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_complete(&mut self) -> paraseq::Result<()> {
-        self.batch_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_released(&mut self) -> paraseq::Result<()> {
-        self.batch_released()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn requires_ordering(&self) -> bool {
-        self.ordered
-    }
-    fn on_thread_complete(&mut self) -> paraseq::Result<()> {
-        self.thread_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-}
-impl<W: Write + Send, Rf: paraseq::Record> MultiParallelProcessor<Rf> for Encoder<W> {
-    fn process_multi_record(&mut self, records: &[Rf]) -> paraseq::Result<()> {
-        self.process_records(records, &[])
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_complete(&mut self) -> paraseq::Result<()> {
-        self.batch_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn on_batch_released(&mut self) -> paraseq::Result<()> {
-        self.batch_released()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-    fn requires_ordering(&self) -> bool {
-        self.ordered
-    }
-    fn on_thread_complete(&mut self) -> paraseq::Result<()> {
-        self.thread_complete()
-            .map_err(IntoParaseqError::into_paraseq_error)
-    }
-}
 impl<W: Write + Send> binseq::ParallelProcessor for Encoder<W> {
     fn process_record<R: binseq::BinseqRecord>(&mut self, record: R) -> binseq::Result<()> {
         copy_record(&record, |rec| self.push(&rec))

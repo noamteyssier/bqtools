@@ -3,10 +3,7 @@ use std::str::FromStr;
 use anyhow::{bail, Result};
 use binseq::BinseqReader;
 use clap::Parser;
-use log::{debug, error, warn};
-use paraseq::{fastx, ReaderBuilder};
-
-use crate::types::BoxedReader;
+use log::{error, warn};
 
 use super::{formats::format_parser, FileFormat};
 
@@ -104,93 +101,6 @@ impl InputFile {
     pub fn is_stdin(&self) -> bool {
         self.input.is_empty()
     }
-
-    pub fn build_single_reader(&self) -> Result<fastx::Reader<BoxedReader>> {
-        let path = self.single_path()?;
-        load_reader(path, self.batch_size)
-    }
-
-    /// Builds a vector of readers from the input paths.
-    fn build_readers_from_paths(&self) -> Result<Vec<fastx::Reader<BoxedReader>>> {
-        self.input
-            .iter()
-            .map(|path| load_reader(Some(path), self.batch_size))
-            .collect()
-    }
-
-    pub fn build_single_collection(&self) -> Result<fastx::Collection<BoxedReader>> {
-        self.build_collection_with_optional_stdin(fastx::CollectionType::Single)
-    }
-
-    pub fn build_interleaved_collection(&self) -> Result<fastx::Collection<BoxedReader>> {
-        self.build_collection_with_optional_stdin(fastx::CollectionType::Interleaved)
-    }
-
-    pub fn build_paired_collection(&self) -> Result<fastx::Collection<BoxedReader>> {
-        if self.input.is_empty() {
-            bail!("Cannot build paired collection from stdin");
-        }
-        if !self.input.len().is_multiple_of(2) {
-            bail!("Input must contain an even number of paths for paired collection");
-        }
-        Ok(fastx::Collection::new(
-            self.build_readers_from_paths()?,
-            fastx::CollectionType::Paired,
-        )?)
-    }
-
-    /// Builds an N-segment collection (`--segments`): N files per record, or N consecutive
-    /// records of one input with `-I`.
-    pub fn build_multi_collection(&self, arity: usize) -> Result<fastx::Collection<BoxedReader>> {
-        if self.interleaved {
-            return self.build_collection_with_optional_stdin(
-                fastx::CollectionType::InterleavedMulti { arity },
-            );
-        }
-        if self.input.is_empty() {
-            bail!("Cannot read {arity} segments per record from stdin without `-I`");
-        }
-        Ok(fastx::Collection::new(
-            self.build_readers_from_paths()?,
-            fastx::CollectionType::Multi { arity },
-        )?)
-    }
-
-    fn build_collection_with_optional_stdin(
-        &self,
-        collection_type: fastx::CollectionType,
-    ) -> Result<fastx::Collection<BoxedReader>> {
-        let readers = if self.input.is_empty() {
-            vec![self.build_single_reader()?]
-        } else {
-            self.build_readers_from_paths()?
-        };
-        Ok(fastx::Collection::new(readers, collection_type)?)
-    }
-}
-
-fn load_reader(
-    path: Option<&str>,
-    batch_size: Option<usize>,
-) -> Result<fastx::Reader<BoxedReader>> {
-    debug!(
-        "building fastx reader (batch size: {batch_size:?}) from: {}",
-        path.unwrap_or("stdin")
-    );
-    let mut builder = match path {
-        #[cfg(feature = "gcs")]
-        Some(path) if path.starts_with("gs://") => ReaderBuilder::gcs(path),
-        #[cfg(not(feature = "gcs"))]
-        Some(path) if path.starts_with("gs://") => {
-            error!("Missing feature flag - gcs. To process Google Cloud Storage files, enable the 'gcs' feature flag.");
-            bail!("Missing feature flag - gcs");
-        }
-        _ => ReaderBuilder::optional_path(path),
-    };
-    if let Some(size) = batch_size {
-        builder = builder.batch_size(size);
-    }
-    Ok(builder.build()?)
 }
 
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
