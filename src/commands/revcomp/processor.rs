@@ -7,28 +7,11 @@ use std::{
     },
 };
 
-use binseq::{BinseqRecord, BinseqWriter, ParallelProcessor, SequencingSegment};
+use binseq::{
+    utils::reverse_complement, BinseqRecord, BinseqWriter, ParallelProcessor, SequencingSegment,
+};
 
 use crate::commands::utils::with_segments;
-
-/// Reverse complements a nucleotide sequence buffer in place.
-///
-/// Any byte outside `ACGTacgt` (e.g. `N`) is left untouched, matching the
-/// behavior of 4-bit decoding, which collapses all ambiguity codes to `N`.
-fn reverse_complement(buf: &mut [u8]) {
-    buf.reverse();
-    for base in buf.iter_mut() {
-        let comp = match base.to_ascii_uppercase() {
-            b'A' => b'T',
-            b'C' => b'G',
-            b'G' => b'C',
-            b'T' => b'A',
-            _ => continue,
-        };
-        // keep the original case bit
-        *base = comp | (*base & 0x20);
-    }
-}
 
 /// Returns the sequence and quality, reverse complemented / reversed when `rc` is set.
 fn orient<'a>(
@@ -126,28 +109,5 @@ impl<W: Write + Send> ParallelProcessor for RevCompProcessor<W> {
 
     fn on_thread_complete(&mut self) -> binseq::Result<()> {
         self.writer.lock().unwrap().ingest(&mut self.t_writer)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::reverse_complement;
-
-    #[test]
-    fn test_reverse_complement_basic() {
-        let mut seq = b"ACGTACGT".to_vec();
-        reverse_complement(&mut seq);
-        assert_eq!(seq, b"ACGTACGT");
-
-        let mut seq = b"GATTACA".to_vec();
-        reverse_complement(&mut seq);
-        assert_eq!(seq, b"TGTAATC");
-    }
-
-    #[test]
-    fn test_reverse_complement_preserves_n() {
-        let mut seq = b"ACGTN".to_vec();
-        reverse_complement(&mut seq);
-        assert_eq!(seq, b"NACGT");
     }
 }
