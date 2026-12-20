@@ -1,47 +1,14 @@
 use std::{io::Write, path::Path};
 
 use anyhow::Result;
-use binseq::BinseqRecord;
+use binseq::{utils::BaseComposition, BinseqRecord};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use super::report::{add_assign, pct, table, write_tsv, Hist, PerSegment};
+use super::report::{pct, table, write_tsv, Hist, PerSegment};
 
-const NUM_BASES: usize = 5;
-const IDX_A: usize = 0;
-const IDX_C: usize = 1;
-const IDX_G: usize = 2;
-const IDX_T: usize = 3;
-const IDX_N: usize = 4;
-
-type BaseAbundance = [usize; NUM_BASES];
-
-/// Byte -> histogram index, built once at compile time.
-///
-/// A `match` on `A/C/G/T` (case-insensitive) compiles to a chain of
-/// unpredictable branches, since those bytes aren't a contiguous range. A
-/// 256-entry table turns the per-base lookup into one branchless load.
-const BASE_LUT: [u8; 256] = {
-    let mut lut = [IDX_N as u8; 256];
-    lut[b'A' as usize] = IDX_A as u8;
-    lut[b'a' as usize] = IDX_A as u8;
-    lut[b'C' as usize] = IDX_C as u8;
-    lut[b'c' as usize] = IDX_C as u8;
-    lut[b'G' as usize] = IDX_G as u8;
-    lut[b'g' as usize] = IDX_G as u8;
-    lut[b'T' as usize] = IDX_T as u8;
-    lut[b't' as usize] = IDX_T as u8;
-    lut
-};
-
-/// Buckets a decoded base into its histogram index.
-///
-/// Anything outside `ACGT` (case-insensitive) - ambiguity codes included -
-/// is folded into the `N` bucket.
-#[inline]
-fn base_index(base: u8) -> usize {
-    BASE_LUT[base as usize] as usize
-}
+/// Base labels in [`binseq::utils::BASES`] order.
+const LABELS: [&str; 5] = ["A", "C", "G", "T", "N"];
 
 #[derive(Serialize)]
 struct BaseContentRecord {
@@ -58,37 +25,19 @@ struct BaseContentRecord {
     pct_n: f64,
 }
 
+/// Per-position base counts (A, C, G, T, N), ambiguity codes folded into N.
 #[derive(Debug, Clone, Default)]
-struct BaseContentHistogram {
-    /// Outer: position
-    /// Inner: base abundance (A, C, G, T, N)
-    inner: Vec<BaseAbundance>,
-}
+struct BaseContentHistogram(BaseComposition);
 impl BaseContentHistogram {
-    /// Number of positions tracked
-    fn len(&self) -> usize {
-        self.inner.len()
-    }
-    /// Track base identity histogram over positions
     fn push(&mut self, seq: &[u8]) {
-        if seq.is_empty() {
-            return;
-        }
-        if self.inner.len() < seq.len() {
-            self.inner.resize(seq.len(), [0; NUM_BASES]);
-        }
-        seq.iter()
-            .zip(self.inner.iter_mut())
-            .for_each(|(&base, pos_vec)| {
-                pos_vec[base_index(base)] += 1;
-            });
+        self.0.push(seq);
     }
 
     /// Aggregate base composition across all positions.
-    fn totals(&self) -> BaseAbundance {
-        let mut totals = [0; NUM_BASES];
-        for counts in &self.inner {
-            for (t, &c) in totals.iter_mut().zip(counts.iter()) {
+    fn totals(&self) -> [usize; 5] {
+        let mut totals = [0; 5];
+        for counts in self.0.counts() {
+            for (t, &c) in totals.iter_mut().zip(counts) {
                 *t += c;
             }
         }
@@ -98,16 +47,11 @@ impl BaseContentHistogram {
 impl Hist for BaseContentHistogram {
     /// Checks if empty
     fn is_empty(&self) -> bool {
-        self.inner.is_empty()
+        self.0.counts().is_empty()
     }
 
     fn ingest(&mut self, other: &mut Self) {
-        if self.len() < other.len() {
-            self.inner.resize(other.len(), [0; NUM_BASES]);
-        }
-        for (dst, src) in self.inner.iter_mut().zip(&mut other.inner) {
-            add_assign(dst, src);
-        }
+        self.0.merge(&std::mem::take(other).0);
     }
 
     fn serialize_to<W: Write>(&self, wtr: &mut W) -> Result<()> {
@@ -117,23 +61,27 @@ impl Hist for BaseContentHistogram {
 
         write_tsv(
             wtr,
-            self.inner.iter().enumerate().map(|(pos, counts)| {
-                let total: usize = counts.iter().sum();
-                let pct = |c: usize| pct(c, total);
-                BaseContentRecord {
-                    pos,
-                    a: counts[IDX_A],
-                    c: counts[IDX_C],
-                    g: counts[IDX_G],
-                    t: counts[IDX_T],
-                    n: counts[IDX_N],
-                    pct_a: pct(counts[IDX_A]),
-                    pct_c: pct(counts[IDX_C]),
-                    pct_g: pct(counts[IDX_G]),
-                    pct_t: pct(counts[IDX_T]),
-                    pct_n: pct(counts[IDX_N]),
-                }
-            }),
+            self.0
+                .counts()
+                .iter()
+                .enumerate()
+                .map(|(pos, &[a, c, g, t, n])| {
+                    let total = a + c + g + t + n;
+                    let pct = |x: usize| pct(x, total);
+                    BaseContentRecord {
+                        pos,
+                        a,
+                        c,
+                        g,
+                        t,
+                        n,
+                        pct_a: pct(a),
+                        pct_c: pct(c),
+                        pct_g: pct(g),
+                        pct_t: pct(t),
+                        pct_n: pct(n),
+                    }
+                }),
         )
     }
 
@@ -145,7 +93,7 @@ impl Hist for BaseContentHistogram {
         let totals = self.totals();
         let total: usize = totals.iter().sum();
 
-        let rows: Vec<Vec<String>> = ["A", "C", "G", "T", "N"]
+        let rows: Vec<Vec<String>> = LABELS
             .iter()
             .zip(totals)
             .map(|(base, count)| {
@@ -166,7 +114,7 @@ impl Hist for BaseContentHistogram {
         let totals = self.totals();
         let total: usize = totals.iter().sum();
         Some(
-            ["A", "C", "G", "T", "N"]
+            LABELS
                 .iter()
                 .zip(totals)
                 .map(|(base, count)| {
@@ -226,7 +174,7 @@ mod tests {
         let mut hist = BaseContentHistogram::default();
         hist.push(b"ACGTN");
         assert!(!hist.is_empty());
-        assert_eq!(hist.len(), 5);
+        assert_eq!(hist.0.counts().len(), 5);
     }
 
     #[test]
@@ -234,11 +182,8 @@ mod tests {
         let mut hist = BaseContentHistogram::default();
         hist.push(b"ACGTRacgt");
         let totals = hist.totals();
-        assert_eq!(totals[IDX_A], 2); // 'A' and 'a'
-        assert_eq!(totals[IDX_C], 2); // 'C' and 'c'
-        assert_eq!(totals[IDX_G], 2); // 'G' and 'g'
-        assert_eq!(totals[IDX_T], 2); // 'T' and 't'
-        assert_eq!(totals[IDX_N], 1); // 'R' (ambiguity code)
+        // A/C/G/T each upper + lower; 'R' (ambiguity code) folds into N
+        assert_eq!(totals, [2, 2, 2, 2, 1]);
     }
 
     #[test]
@@ -267,8 +212,7 @@ mod tests {
 
         a.ingest(&mut b);
 
-        let totals = a.totals();
-        assert_eq!(totals[IDX_A], 2);
-        assert_eq!(totals[IDX_C], 2);
+        assert_eq!(a.totals(), [2, 2, 0, 0, 0]);
+        assert!(b.is_empty());
     }
 }
