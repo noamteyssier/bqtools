@@ -35,7 +35,6 @@ jobs:
           - "--all-features"
           - "--no-default-features"
           - "" # default
-          - "--no-default-features -F gcs"
           - "--no-default-features -F htslib"
           - "--no-default-features -F fuzzy"
     steps:

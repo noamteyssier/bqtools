@@ -12,7 +12,7 @@ keywords = ["bioinformatics", "binseq", "fastx", "file-format", "sequencing"]
 [dependencies]
 aho-corasick = "1.1.5"
 anyhow = "1.0.104"
-binseq = { git = "https://github.com/noamteyssier/binseq", branch = "dev-0.12.0" } # switch to "0.12" once published
+binseq = { git = "https://github.com/noamteyssier/binseq", branch = "dev-0.12.0", features = ["paraseq"] } # "0.12" once published
 clap = { version = "4.6.7", features = ["derive"] }
 csv = "1.4.0"
 env_logger = "0.11.11"
@@ -41,7 +41,6 @@ tempfile = "3.27.0"
 default = ["htslib"]
 fuzzy = ["sassy"]
 htslib = ["paraseq/htslib"]
-gcs = ["paraseq/gcs"]
 bqdoc = []
 
 [[bin]]

@@ -38,6 +38,7 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 | `encode -A` | dropped; cbq keeps Ns, headers and qualities by default |
 | `encode -p a`, `-S 4`, `-u` | `--policy a`, `--bitsize 4`, `--uncompressed` |
 | `encode -r DIR`, `--depth 2` | `encode -M <(find DIR -maxdepth 2 -name '*.fq.gz')` |
+| `encode gs://bucket/x.fq.gz` (`gcs` feature) | download first, e.g. `gcloud storage cp` |
 | `info -n`, `-j`, `--show-index`, `--show-headers` | `info --view num`, `json`, `index`, `blocks` |
 | `verify --json` key `mate` | `seg` |
 
@@ -51,6 +52,8 @@ Builds on binseq 0.12 and CBQ format version 2. New cbq files need bqtools 0.7 (
 - **Breaking:** `split --basepath` is now `-o/--outdir`
 - **Breaking:** `encode -r/--recursive` and `--depth` are removed: list the files in a manifest instead, e.g. `encode -M <(find DIR -name '*.fq.gz')`
 - **Breaking:** `info --num`, `--json`, `--show-index` and `--show-headers` are replaced by `--view num|json|index|blocks` (default `summary`). `grep`/`split --no-dfa` is hidden from `--help`
+- **Breaking:** the `gcs` feature and `gs://` inputs are removed, until cloud (GCS/S3) input gets dedicated support
+- `encode` runs on binseq's FASTX encoder. `--ordered --collate` now keeps input order across files (before, groups ran concurrently, so it didn't). `--segments N -I` works for N > 2. A file count that is not a multiple of `--segments` is refused. The log reads the record count back from the output file, and the separate "Skipped N records" line is gone
 
 - cbq output decides its quality codec once from the start of the input, so all threads write the same codec (not yet for SAM/BAM/CRAM input)
 - `info --view json` no longer has `compression_level` for cbq (it is per column now; see `columns[].codecs`); `paired` is replaced by `segments`, and `metadata` lists the key-value pairs

@@ -23,7 +23,7 @@ All support single and paired reads. bqtools is built on [`binseq`](https://crat
 cargo install bqtools
 ```
 
-See [Installation](https://noamteyssier.github.io/bqtools/installation/) for feature flags (`fuzzy`, `gcs`, `htslib`).
+See [Installation](https://noamteyssier.github.io/bqtools/installation/) for feature flags (`fuzzy`, `htslib`).
 
 ## Usage
 

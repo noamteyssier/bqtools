@@ -44,11 +44,3 @@ bqtools info demux/*.cbq --view num | sort -k1,1nr
 # instead of decode -> fastq -> tool
 bqtools pipe sample.cbq -p 8 -x 'bowtie2 -x ref -1 {R1} -2 {R2} -S shard_{n}.sam'
 ```
-
-## Encode from Google Cloud Storage
-
-Needs the `gcs` feature. `gs://` paths work anywhere `encode` takes an input.
-
-```bash
-bqtools encode gs://bucket/sample_R1.fastq.gz gs://bucket/sample_R2.fastq.gz -o sample.cbq
-```
