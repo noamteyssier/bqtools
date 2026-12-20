@@ -75,6 +75,7 @@ bqtools grep sample.cbq --seg-file 2:guides.tsv
 
 !!! note
     All-uppercase `ACGT` patterns use Aho-Corasick automatically. For other literals (lowercase, header text) pass `-x`.
+    Matching is case-sensitive, and CBQ keeps the case it was written with, so uppercase patterns do not match soft-masked (lowercase) bases.
 
 ## Count
 
