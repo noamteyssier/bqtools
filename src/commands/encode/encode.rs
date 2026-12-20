@@ -31,10 +31,6 @@ pub fn encode_fastx(
             input.input.len()
         );
     }
-    #[cfg(not(feature = "gcs"))]
-    if input.input.iter().any(|path| path.starts_with("gs://")) {
-        bail!("Missing feature flag - gcs. To process Google Cloud Storage files, enable the 'gcs' feature flag.");
-    }
     let mut encoder = builder(mode, config)
         .segments(segments)
         .encode_fastx(match_output(opath)?)

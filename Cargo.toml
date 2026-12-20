@@ -41,7 +41,6 @@ tempfile = "3.27.0"
 default = ["htslib"]
 fuzzy = ["sassy"]
 htslib = ["paraseq/htslib"]
-gcs = ["paraseq/gcs", "binseq/gcs"]
 bqdoc = []
 
 [[bin]]
