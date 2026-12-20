@@ -446,10 +446,11 @@ mod matcher_unit_tests {
         let pat1 = vec![b"AAAAAAAA".to_vec()];
         let mut matcher = fuzzy_matcher(&pat1, &vec![], &vec![], 1, false, 0, Some(0.0)).unwrap();
 
-        // A single N substituted for an A is within edit distance 1, and would
+        // A single N in the middle of the A-run is within edit distance 1 (and no
+        // N-free alignment is, unlike an N at the run edge), and would
         // pass the default k/pattern_len threshold (1/8), but max_n_frac=0.0
         // should reject any match containing an N.
-        let seq_with_n = b"GGGGAAAAAAANTTTT";
+        let seq_with_n = b"GGGGAAAANAAATTTT";
         let mut matches = MatchRanges::new();
         assert!(
             !matcher.match_primary(seq_with_n, &mut matches, true),
