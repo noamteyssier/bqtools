@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use binseq::{TagValue, Tags};
+use binseq::Tags;
 use log::warn;
 use paraseq::{
     htslib::RefRecord,
@@ -71,19 +71,9 @@ fn merge_tags(
 ) -> binseq::Result<()> {
     let first = dst.clone();
     let first = Tags::parse(&first)?;
-    let mut rest = mate;
     for tag in &Tags::parse(mate)? {
-        let value_len = match (tag.value, rest[2]) {
-            (TagValue::Char(_), _) | (TagValue::Int(_), b'c' | b'C') => 1,
-            (TagValue::Int(_), b's' | b'S') => 2,
-            (TagValue::Int(_) | TagValue::Float(_), _) => 4,
-            (TagValue::String(s) | TagValue::Hex(s), _) => s.len() + 1,
-            (TagValue::Array(a), _) => a.as_bytes().len() + 5,
-        };
-        let (entry, tail) = rest.split_at(3 + value_len);
-        rest = tail;
         match first.get(&tag.key) {
-            None => dst.extend_from_slice(entry),
+            None => dst.extend_from_slice(tag.as_bytes()),
             Some(value) if value != tag.value => {
                 conflicts.insert(tag.key);
             }
